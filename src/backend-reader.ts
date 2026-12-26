@@ -122,6 +122,9 @@ function directoryPage<T extends DirectoryEntry>(entries: T[], offset: number, l
 /** Every cache hit requires an authorized 304 for the same session and file. */
 export class BackendReader implements SavedDocumentReader {
   private readonly cache = new Map<string, BackendResponse>();
+  // Only the latest request per file can populate the cache. Saves and session
+  // changes can invalidate a request while its response is still in flight.
+  private readonly pendingFiles = new Map<string, symbol>();
   private cacheBytes = 0;
   private authFingerprint?: string;
   private active = 0;
@@ -136,14 +139,14 @@ export class BackendReader implements SavedDocumentReader {
     };
   }
 
-  clear() { this.cache.clear(); this.cacheBytes = 0; this.authFingerprint = undefined; }
+  clear() { this.pendingFiles.clear(); this.cache.clear(); this.cacheBytes = 0; this.authFingerprint = undefined; }
   private async bounded<T>(task: () => Promise<T>): Promise<T> {
     if (this.active >= 2) await new Promise<void>(resolve => this.waiting.push(resolve));
     else this.active++;
     try { return await task(); }
     finally { const next = this.waiting.shift(); if (next) next(); else this.active--; }
   }
-  invalidate(id:string) { this.remove(id); }
+  invalidate(id:string) { this.pendingFiles.delete(id); this.remove(id); }
   private remove(id: string) { const entry = this.cache.get(id); if (entry) this.cacheBytes -= entry.raw.length; this.cache.delete(id); }
   private remember(id: string, value: BackendResponse) {
     this.remove(id);
@@ -202,14 +205,19 @@ export class BackendReader implements SavedDocumentReader {
     } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
     return Buffer.concat(chunks, bytes);
   }
-  private async request<T>(command: ReadCommand, params: Record<string,string>, decode: (entry: BackendResponse) => T): Promise<T> {
+  private async request<T>(command: ReadCommand, params: Record<string,string>, decode: (entry: BackendResponse) => T,
+    mode: 'revalidate' | 'fresh' = 'revalidate'): Promise<T> {
     const url = siteUrl(this.config.baseUrl, 'api/rpc/command/' + command);
     const fileId = command === 'get-file' ? params.id : undefined;
-    let fingerprint: string | undefined;
+    const ticket = Symbol();
     try {
       const cookie = await this.cookieHeader(url);
-      fingerprint = createHash('sha256').update(cookie).digest('hex');
+      const fingerprint = createHash('sha256').update(cookie).digest('hex');
       if (fingerprint !== this.authFingerprint) { this.clear(); this.authFingerprint = fingerprint; }
+      if (fileId) {
+        if (mode === 'fresh') this.remove(fileId);
+        this.pendingFiles.set(fileId, ticket);
+      }
       const cached = fileId ? this.cache.get(fileId) : undefined;
       this.diagnostics.count('backendCalls');
       const response = await this.fetcher(url, {
@@ -221,7 +229,9 @@ export class BackendReader implements SavedDocumentReader {
       let entry: BackendResponse;
       if (response.status === 304 && cached) {
         await response.body?.cancel();
-        this.diagnostics.count('cacheRevalidations'); entry = cached;
+        this.diagnostics.count('cacheRevalidations');
+        // Decoding can attach an index. Publish it only through remember's budget check.
+        entry = { ...cached };
       } else {
         if (response.status === 204 && command==='get-page') throw new GatewayError('INVALID_PAGE','Unable to find this page.');
         if (response.status === 204 && command==='get-file-tokens') return decode({raw: Buffer.from('null'), etag: '', snapshotId: ''});
@@ -241,14 +251,15 @@ export class BackendReader implements SavedDocumentReader {
       }
       const result = decode(entry);
       // Every hit is authorized/revalidated by Penpot. Never serve stale data on error.
-      if (fileId) {
-        if (fingerprint === this.authFingerprint && entry.etag && entry.etag.length <= 256 && !/[\r\n]/.test(entry.etag)) this.remember(fileId, entry);
+      if (fileId && this.pendingFiles.get(fileId) === ticket) {
+        this.pendingFiles.delete(fileId);
+        if (entry.etag && entry.etag.length <= 256 && !/[\r\n]/.test(entry.etag)) this.remember(fileId, entry);
         else this.remove(fileId);
       }
       return result;
     } catch (error) {
       const deniedFile = fileId ?? params.fileId ?? (command==='get-file-stats' ? params.id : undefined);
-      if (deniedFile) this.remove(deniedFile);
+      if (deniedFile) this.invalidate(deniedFile);
       if (error instanceof GatewayError) throw error;
       if (error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name)) throw new GatewayError('READ_TIMEOUT', 'The backend read timed out; retrying this read is safe.');
       throw new GatewayError('BACKEND_UNAVAILABLE', 'Cannot read from the configured Penpot backend. Check connectivity and the local session.');
@@ -256,7 +267,6 @@ export class BackendReader implements SavedDocumentReader {
   }
   private snapshot(target: DocumentTarget): Promise<Snapshot> {
     // Get current permissions and data, even if this account previously had an ETag.
-    this.invalidate(target.fileId);
     return this.request('get-file', { id: target.fileId }, ({ raw, snapshotId }) => {
       const file = parseFile(raw, target.fileId);
       const team = new URLSearchParams(new URL(target.url).hash.split('?')[1]).get('team-id');
@@ -267,7 +277,7 @@ export class BackendReader implements SavedDocumentReader {
         throw new GatewayError('INVALID_PAGE', 'The target page is not in this file.');
       return { snapshotId, fileId: file.id, pageId, revn: file.revn, vern: file.vern,
         version: file.version ?? -1, objects: file.data.pagesIndex[pageId].objects };
-    });
+    }, 'fresh');
   }
 
   private async submit(before: Snapshot, changes: Change[]) {

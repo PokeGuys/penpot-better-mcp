@@ -146,6 +146,19 @@ test('credential rotation, missing ETags, errors and the four-file LRU invalidat
   }finally{await f.close();}
 });
 
+test('a save during a full or conditional download prevents the late response from refilling the cache', async t => {
+  const tags: (string | null)[] = [];
+  const f = await fixture(async (_input, init) => {
+    const tag = new Headers(init?.headers).get('if-none-match');
+    tags.push(tag);
+    if (tags.length === 1 || tags.length === 3) f.reader.invalidate(target.fileId);
+    return tag ? new Response(null, { status: 304 }) : response();
+  });
+  t.after(f.close);
+  for (let i = 0; i < 4; i++) await f.reader.read(target);
+  assert.deepEqual(tags, [null, null, '"v1"', null]);
+});
+
 test('304 reuses a read index while each projection, refresh and invalidation stays independent', async t => {
   let count = 3;
   const f = await fixture(async (_input, init) => {
