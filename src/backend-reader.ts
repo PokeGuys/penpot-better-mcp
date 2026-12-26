@@ -48,10 +48,12 @@ interface BackendResponse {
   etag: string;
   snapshotId: string;
   index?: ReturnType<typeof indexFile>;
+  summary?: Omit<ReturnType<typeof indexFile>, 'byPage'>;
 }
 const defaultFields = ['id', 'name', 'type', 'parentId', 'frameId', 'x', 'y', 'width', 'height', 'rotation', 'hidden', 'shapes'];
 const maxResponseBytes = 32 * 1024 * 1024;
 const maxIndexedBytes = 8 * 1024 * 1024;
+const maxSummaryBytes = 64 * 1024;
 const maxOutputBytes = 4 * 1024 * 1024;
 
 function object(value: unknown): value is ObjectData { return !!value && typeof value === 'object' && !Array.isArray(value); }
@@ -91,6 +93,20 @@ function indexFile(raw: Buffer, fileId: string) {
   });
   const canEdit = typeof permissions?.canEdit === 'boolean' ? permissions.canEdit : undefined;
   return { file: { id, name, revision: revn, version: vern }, pages, byPage, canEdit };
+}
+
+function readIndex(entry: BackendResponse, fileId: string, summaryOnly: boolean) {
+  if (entry.index) return entry.index;
+  if (summaryOnly && entry.summary) return { ...entry.summary, byPage: undefined };
+  const index = indexFile(entry.raw, fileId);
+  if (entry.raw.length <= maxIndexedBytes) entry.index = index;
+  else if (summaryOnly) {
+    // A large file can still have a tiny page list. Keep no reference to its objects.
+    const { file, pages, canEdit } = index;
+    const summary = { file, pages, canEdit };
+    if (Buffer.byteLength(JSON.stringify(summary)) <= maxSummaryBytes) entry.summary = summary;
+  }
+  return index;
 }
 
 function shapeIds(page: IndexedPage, requested?: string[]) {
@@ -412,14 +428,14 @@ export class BackendReader implements SavedDocumentReader {
     // Omitting features asks Penpot to resolve pointer/objects maps on the server.
     const { file, pages, byPage, canEdit, snapshotId, large } = await this.diagnostics.span('backendMs', () =>
       this.request('get-file', { id: target.fileId }, entry => {
-        const index = entry.index ?? indexFile(entry.raw, target.fileId);
-        if (entry.raw.length <= maxIndexedBytes) entry.index = index;
+        const index = readIndex(entry, target.fileId, options.view === 'summary');
         return { ...index, snapshotId: entry.snapshotId, large: entry.raw.length > maxOutputBytes };
       }));
     if (options.snapshotId && options.snapshotId !== snapshotId) throw new GatewayError('SNAPSHOT_CHANGED', 'The saved file changed between reads. Restart pagination with the new snapshot.');
     const pageId = options.pageId ?? target.pageId ?? pages[0]?.id;
-    const selected = byPage.get(pageId);
-    if (!selected && (options.pageId || target.pageId || options.view === 'shapes'))
+    const selected = byPage?.get(pageId);
+    const hasPage = byPage ? !!selected : pages.some(page => page.id === pageId);
+    if (!hasPage && (options.pageId || target.pageId || options.view === 'shapes'))
       throw new GatewayError('INVALID_PAGE', 'The requested page is not in this file.');
     const output: ObjectData = { source: 'backend', consistency: 'saved', snapshotId, file, pages, canEdit };
     if (options.view === 'shapes' && selected) {

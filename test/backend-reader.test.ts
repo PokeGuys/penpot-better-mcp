@@ -239,14 +239,34 @@ test('incompatible responses, backend limits, auth, timeouts and response/output
     let canceled=false;
     reply=async()=>new Response(new ReadableStream({pull(c){c.enqueue(new Uint8Array(1024*1024));},cancel(){canceled=true;}}),{headers:{'content-type':'application/json'}});
     await assert.rejects(f.reader.read(target),code('READ_TOO_LARGE'));assert(canceled);
-    const huge=makeFile();huge.data.pagesIndex[pageId].objects[id(10)].content={text:'x'.repeat(8*1024*1024)};
-    reply=async()=>response(huge);
-    await f.reader.read(target);
-    assert.equal(f.reader['cache'].get(target.fileId)!.index, undefined);
-    reply=async()=>new Response(null,{status:304});
-    await assert.rejects(f.reader.read(target,{view:'shapes',fields:['content']}),code('READ_OUTPUT_TOO_LARGE'));
     reply=async()=>{throw new DOMException('private endpoint','TimeoutError');};await assert.rejects(f.reader.read(target),code('READ_TIMEOUT'));
   }finally{await f.close();}
+});
+
+test('oversized files revalidate small summaries without retaining shapes or skipping page checks', async t => {
+  const file = makeFile();
+  file.data.pagesIndex[pageId].objects[id(10)].content.text = 'x'.repeat(8 * 1024 * 1024);
+  const f = await fixture(async (_input, init) => {
+    const tag = '"' + file.revn + '"';
+    return new Headers(init?.headers).get('if-none-match') === tag
+      ? new Response(null, { status: 304 }) : response(file, tag);
+  });
+  t.after(f.close);
+  const cached = () => f.reader['cache'].get(target.fileId)!;
+  const first = data(await f.reader.read(target));
+  assert.equal(cached().index, undefined);
+  const summary = cached().summary;
+  assert(summary && !('byPage' in summary));
+  assert.deepEqual(data(await f.reader.read(target, { pageId, snapshotId: first.snapshotId })), first);
+  assert.equal(cached().summary, summary);
+  await assert.rejects(f.reader.read(target, { pageId: id(99) }), code('INVALID_PAGE'));
+  await assert.rejects(f.reader.read(target, { view: 'shapes', fields: ['content'] }), code('READ_OUTPUT_TOO_LARGE'));
+  assert.equal(data(await f.reader.read(target, { view: 'shapes', fields: ['name'] })).shapes.length, 3);
+  file.revn++;
+  file.name = '字'.repeat(24000);
+  await assert.rejects(f.reader.read(target, { snapshotId: first.snapshotId }), code('SNAPSHOT_CHANGED'));
+  assert.equal(cached().summary, undefined);
+  assert.equal(data(await f.reader.read(target)).file.name, file.name);
 });
 
 test('backend concurrency is bounded independently of browser capacity and diagnostics omit design/session data',async()=>{
