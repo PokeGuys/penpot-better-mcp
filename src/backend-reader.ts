@@ -43,9 +43,15 @@ interface Cookie { name: string; value: string; domain: string; path: string; se
 type ObjectData = Record<string, unknown>;
 interface PageData { id: string; name: string; objects: Record<string, ObjectData>; }
 interface FileData { teamId?: string; version?: number; permissions?: { canEdit?: boolean }; id: string; name: string; revn: number; vern: number; data: { pages: string[]; pagesIndex: Record<string, PageData> }; }
-interface CachedFile { raw: Buffer; etag: string; snapshotId: string; }
+interface BackendResponse {
+  raw: Buffer;
+  etag: string;
+  snapshotId: string;
+  index?: ReturnType<typeof indexFile>;
+}
 const defaultFields = ['id', 'name', 'type', 'parentId', 'frameId', 'x', 'y', 'width', 'height', 'rotation', 'hidden', 'shapes'];
 const maxResponseBytes = 32 * 1024 * 1024;
+const maxIndexedBytes = 4 * 1024 * 1024;
 const maxOutputBytes = 4 * 1024 * 1024;
 
 function object(value: unknown): value is ObjectData { return !!value && typeof value === 'object' && !Array.isArray(value); }
@@ -69,9 +75,29 @@ function parseFile(raw: Buffer, fileId: string): FileData {
   return value as unknown as FileData;
 }
 
-/** HTTP only. Cache serialized bytes, never browsers or unbounded decoded design trees. */
+// Only read projections use this index. A write snapshot gets a separate, fresh parse.
+function indexFile(raw: Buffer, fileId: string) {
+  const file = parseFile(raw, fileId);
+  const pages = file.data.pages.map(id => {
+    const { name, objects } = file.data.pagesIndex[id];
+    return { id, name, shapeCount: Object.keys(objects).length - Number(Object.hasOwn(objects, rootId)) };
+  });
+  return { file, pages, sortedIds: new Map<string, string[]>() };
+}
+
+function shapeIds(page: PageData, sortedIds: Map<string, string[]>, requested?: string[]) {
+  if (requested) return [...new Set(requested)].filter(id => id !== rootId && Object.hasOwn(page.objects, id)).sort();
+  let ids = sortedIds.get(page.id);
+  if (!ids) {
+    ids = Object.keys(page.objects).filter(id => id !== rootId).sort();
+    sortedIds.set(page.id, ids);
+  }
+  return ids;
+}
+
+/** Every cache hit requires an authorized 304 for the same session and file. */
 export class BackendReader implements SavedDocumentReader {
-  private readonly cache = new Map<string, CachedFile>();
+  private readonly cache = new Map<string, BackendResponse>();
   private cacheBytes = 0;
   private authFingerprint?: string;
   private active = 0;
@@ -95,9 +121,10 @@ export class BackendReader implements SavedDocumentReader {
   }
   invalidate(id:string) { this.remove(id); }
   private remove(id: string) { const entry = this.cache.get(id); if (entry) this.cacheBytes -= entry.raw.length; this.cache.delete(id); }
-  private remember(id: string, value: CachedFile) {
+  private remember(id: string, value: BackendResponse) {
     this.remove(id);
-    // Serialized cache budget: 32 MiB total, at most four files. Decoding is transient.
+    // At most four serialized files (32 MiB total) and one small read index.
+    if (value.index) for (const entry of this.cache.values()) entry.index = undefined;
     while (this.cache.size && (this.cache.size >= 4 || this.cacheBytes + value.raw.length > maxResponseBytes)) this.remove(this.cache.keys().next().value!);
     this.cache.set(id, value); this.cacheBytes += value.raw.length;
   }
@@ -142,7 +169,7 @@ export class BackendReader implements SavedDocumentReader {
     } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
     return Buffer.concat(chunks, bytes);
   }
-  private async request<T>(command: ReadCommand, params: Record<string,string>, decode: (raw: Buffer, snapshotId: string) => T): Promise<T> {
+  private async request<T>(command: ReadCommand, params: Record<string,string>, decode: (entry: BackendResponse) => T): Promise<T> {
     const url = siteUrl(this.config.baseUrl, 'api/rpc/command/' + command);
     const fileId = command === 'get-file' ? params.id : undefined;
     let fingerprint: string | undefined;
@@ -158,13 +185,13 @@ export class BackendReader implements SavedDocumentReader {
           ...(cached ? {'If-None-Match': cached.etag} : {}) },
         body: JSON.stringify(params),
       });
-      let entry: CachedFile;
+      let entry: BackendResponse;
       if (response.status === 304 && cached) {
         await response.body?.cancel();
         this.diagnostics.count('cacheRevalidations'); entry = cached;
       } else {
         if (response.status === 204 && command==='get-page') throw new GatewayError('INVALID_PAGE','Unable to find this page.');
-        if (response.status === 204 && command==='get-file-tokens') return decode(Buffer.from('null'),'');
+        if (response.status === 204 && command==='get-file-tokens') return decode({raw: Buffer.from('null'), etag: '', snapshotId: ''});
         if (response.status !== 200) {
           await response.body?.cancel();
           if (response.status === 401) throw new GatewayError('AUTH_REQUIRED', 'The Penpot session has expired. Renew the local login.');
@@ -177,9 +204,9 @@ export class BackendReader implements SavedDocumentReader {
         }
         const raw = await this.download(response);
         this.diagnostics.bytes(raw.length);
-        entry = {raw, etag: response.headers.get('etag') || '', snapshotId: createHash('sha256').update(raw).digest('hex')};
+        entry = {raw, etag: response.headers.get('etag') || '', snapshotId: fileId ? createHash('sha256').update(raw).digest('hex') : ''};
       }
-      const result = decode(entry.raw, entry.snapshotId);
+      const result = decode(entry);
       // Every hit is authorized/revalidated by Penpot. Never serve stale data on error.
       if (fileId) {
         if (fingerprint === this.authFingerprint && entry.etag && entry.etag.length <= 256 && !/[\r\n]/.test(entry.etag)) this.remember(fileId, entry);
@@ -197,7 +224,7 @@ export class BackendReader implements SavedDocumentReader {
   private snapshot(target: DocumentTarget): Promise<Snapshot> {
     // Get current permissions and data, even if this account previously had an ETag.
     this.invalidate(target.fileId);
-    return this.request('get-file', { id: target.fileId }, (raw, snapshotId) => {
+    return this.request('get-file', { id: target.fileId }, ({ raw, snapshotId }) => {
       const file = parseFile(raw, target.fileId);
       const team = new URLSearchParams(new URL(target.url).hash.split('?')[1]).get('team-id');
       if (!team || file.teamId !== team) throw new GatewayError('DOCUMENT_UNAVAILABLE', 'Check the workspace team and file link.');
@@ -246,7 +273,7 @@ export class BackendReader implements SavedDocumentReader {
   }
 
   async checkLogin(): Promise<void> {
-    await this.bounded(() => this.request('get-profile', {}, raw => {
+    await this.bounded(() => this.request('get-profile', {}, ({ raw }) => {
       const user = parseJson(raw);
       if (!object(user) || !identifier.safeParse(user.id).success || !user.email || user.id === rootId)
         throw new GatewayError('AUTH_REQUIRED', 'Run ./setup login to renew the Penpot session.');
@@ -267,7 +294,7 @@ export class BackendReader implements SavedDocumentReader {
     const params: Record<string,string> = projectId ? {projectId} : teamId ? {teamId} : {};
     // Match the Plugin management API's active resources. Project membership
     // and file ownership come from Penpot. Never forward arbitrary fields or URLs.
-    return this.bounded(() => this.diagnostics.span('backendMs', () => this.request(command, params, raw => {
+    return this.bounded(() => this.diagnostics.span('backendMs', () => this.request(command, params, ({ raw }) => {
       const entries = parseJson(raw);
       if (!Array.isArray(entries)) incompatible();
       const items: {id:string; name:string; url?:string}[] = [];
@@ -292,7 +319,7 @@ export class BackendReader implements SavedDocumentReader {
     return url.href;
   }
   private async search(teamId:string,query:string,offset:number,limit:number) {
-    const entries=(raw:Buffer)=>{
+    const entries=({raw}:BackendResponse)=>{
       const values=parseJson(raw);
       if (!Array.isArray(values)) incompatible();
       return values.map(entry=>{
@@ -331,18 +358,18 @@ export class BackendReader implements SavedDocumentReader {
   private async partial(target:DocumentTarget, options:z.output<typeof readOptionsSchema>) {
     const fileId=target.fileId, {view,objectId}=options;
     const base={source:'backend',consistency:'saved',view,fileId};
-    if (view==='stats') return this.request('get-file-stats',{id:fileId},raw=>{
+    if (view==='stats') return this.request('get-file-stats',{id:fileId},({raw})=>{
       const stats=parseJson(raw);
       if (!object(stats) || stats.fileId!==fileId || !Number.isSafeInteger(stats.pageCount) || !object(stats.shapeCounts)) incompatible();
       return outputJson({...base,stats});
     });
-    if (view==='tokens') return this.request('get-file-tokens',{fileId},raw=>{
+    if (view==='tokens') return this.request('get-file-tokens',{fileId},({raw})=>{
       const tokens=parseJson(raw);
       if (tokens!==null && !object(tokens)) incompatible();
       return outputJson({...base,tokens});
     });
     const pageId=options.pageId ?? target.pageId;
-    return this.request('get-page',{fileId,...(pageId?{pageId}:{}),...(objectId?{objectId}:{})},raw=>{
+    return this.request('get-page',{fileId,...(pageId?{pageId}:{}),...(objectId?{objectId}:{})},({raw})=>{
       const page=parseJson(raw);
       if (!object(page) || typeof page.name!=='string' || !identifier.safeParse(page.id).success ||
           (pageId && page.id!==pageId) || !object(page.objects)) incompatible();
@@ -355,31 +382,35 @@ export class BackendReader implements SavedDocumentReader {
   }
   private async readSelected(target: DocumentTarget, options: z.output<typeof readOptionsSchema>): Promise<CallToolResult> {
     // Omitting features asks Penpot to resolve pointer/objects maps on the server.
-    const {file, snapshotId} = await this.diagnostics.span('backendMs', () =>
-      this.request('get-file', {id: target.fileId}, (raw, snapshotId) => ({file:parseFile(raw, target.fileId), snapshotId})));
+    const { file, pages, sortedIds, snapshotId, large } = await this.diagnostics.span('backendMs', () =>
+      this.request('get-file', { id: target.fileId }, entry => {
+        const index = entry.index ?? indexFile(entry.raw, target.fileId);
+        if (entry.raw.length <= maxIndexedBytes) entry.index = index;
+        return { ...index, snapshotId: entry.snapshotId, large: entry.raw.length > maxOutputBytes };
+      }));
     if (options.snapshotId && options.snapshotId !== snapshotId) throw new GatewayError('SNAPSHOT_CHANGED', 'The saved file changed between reads. Restart pagination with the new snapshot.');
     const pageId = options.pageId ?? target.pageId ?? file.data.pages[0];
     const selected = file.data.pagesIndex[pageId];
     if ((options.pageId || target.pageId || options.view === 'shapes') && (!selected || !file.data.pages.includes(pageId))) throw new GatewayError('INVALID_PAGE', 'The requested page is not in this file.');
-    const pages = file.data.pages.map(id => {
-      const page = file.data.pagesIndex[id];
-      return {id, name: page.name, shapeCount: Object.keys(page.objects).length - (Object.hasOwn(page.objects, rootId) ? 1 : 0)};
-    });
     const output: ObjectData = {source: 'backend', consistency: 'saved', snapshotId,
       file: {id: file.id, name: file.name, revision: file.revn, version: file.vern}, pages};
     if ('permissions' in file && object(file.permissions) && typeof file.permissions.canEdit === 'boolean')
       output.canEdit = file.permissions.canEdit;
     if (options.view === 'shapes') {
       // Stable ID order plus snapshotId lets callers detect edits between batches.
-      const ids = (options.shapeIds ? [...new Set(options.shapeIds)] : Object.keys(selected.objects)).filter(id => id !== rootId && Object.hasOwn(selected.objects, id)).sort();
+      const ids = shapeIds(selected, sortedIds, options.shapeIds);
       const fields = [...new Set(['id', ...(options.fields ?? defaultFields)])];
       let bytes = 0;
       const shapes = ids.slice(options.offset, options.offset + options.limit).map(id => {
         const shape = selected.objects[id];
         if (!object(shape) || shape.id !== id) incompatible();
-        const value = Object.fromEntries(fields.filter(key => Object.hasOwn(shape, key)).map(key => [key, shape[key]]));
-        bytes += Buffer.byteLength(JSON.stringify(value));
-        if (bytes > maxOutputBytes) throw new GatewayError('READ_OUTPUT_TOO_LARGE', 'Read fewer shapes or select fewer fields (4 MiB output limit).');
+        const value: ObjectData = {};
+        for (const key of fields) if (Object.hasOwn(shape, key)) value[key] = shape[key];
+        // Bound large projections early. outputJson checks the complete response in every case.
+        if (large) {
+          bytes += Buffer.byteLength(JSON.stringify(value));
+          if (bytes > maxOutputBytes) throw new GatewayError('READ_OUTPUT_TOO_LARGE', 'Read fewer shapes or select fewer fields (4 MiB output limit).');
+        }
         return value;
       });
       Object.assign(output, {pageId, total: ids.length, offset: options.offset,

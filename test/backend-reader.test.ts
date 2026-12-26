@@ -118,6 +118,36 @@ test('credential rotation, missing ETags, errors and the four-file LRU invalidat
   }finally{await f.close();}
 });
 
+test('304 reuses one small read index while each projection, refresh and invalidation stays independent', async t => {
+  let count = 3;
+  const f = await fixture(async (_input, init) => {
+    const tag = '"' + count + '"';
+    if (new Headers(init?.headers).get('if-none-match') === tag) return new Response(null, { status: 304 });
+    return response(makeFile(count, JSON.parse(String(init?.body)).id), tag);
+  });
+  t.after(f.close);
+  const cache = f.reader['cache'];
+  const first = data(await f.reader.read(target, { view: 'shapes', fields: ['name'], limit: 1 }));
+  const index = cache.get(id(1))!.index;
+  assert(index);
+  const second = data(await f.reader.read(target, {
+    view: 'shapes', fields: ['x'], offset: 1, snapshotId: first.snapshotId,
+  }));
+  assert.equal(cache.get(id(1))!.index, index);
+  assert.deepEqual(second.shapes, [{ id: id(11), x: 1 }, { id: id(12), x: 2 }]);
+  const subset = data(await f.reader.read(target, { view: 'shapes', shapeIds: [id(12), id(12), id(99)] }));
+  assert.equal(subset.total, 1);
+  assert.deepEqual(subset.missingShapeIds, [id(99)]);
+  await f.reader.read(parseDocument(url(5), base));
+  assert.equal(cache.get(id(1))!.index, undefined);
+  assert.deepEqual(data(await f.reader.read(target, { view: 'shapes', fields: ['name'], limit: 1 })), first);
+  count++;
+  await assert.rejects(f.reader.read(target, { snapshotId: first.snapshotId }), code('SNAPSHOT_CHANGED'));
+  assert.equal(data(await f.reader.read(target)).pages[0].shapeCount, count);
+  f.reader.invalidate(target.fileId);
+  assert(!cache.has(target.fileId));
+});
+
 test('large shape reads paginate deterministically, project fields and detect changed snapshots',async()=>{
   let file=makeFile(3000);
   const f=await fixture(async()=>response(file));
@@ -149,7 +179,11 @@ test('incompatible responses, backend limits, auth, timeouts and response/output
     reply=async()=>new Response(new ReadableStream({pull(c){c.enqueue(new Uint8Array(1024*1024));},cancel(){canceled=true;}}),{headers:{'content-type':'application/json'}});
     await assert.rejects(f.reader.read(target),code('READ_TOO_LARGE'));assert(canceled);
     const huge=makeFile();huge.data.pagesIndex[pageId].objects[id(10)].content={text:'x'.repeat(4*1024*1024)};
-    reply=async()=>response(huge);await assert.rejects(f.reader.read(target,{view:'shapes',fields:['content']}),code('READ_OUTPUT_TOO_LARGE'));
+    reply=async()=>response(huge);
+    await f.reader.read(target);
+    assert.equal(f.reader['cache'].get(target.fileId)!.index, undefined);
+    reply=async()=>new Response(null,{status:304});
+    await assert.rejects(f.reader.read(target,{view:'shapes',fields:['content']}),code('READ_OUTPUT_TOO_LARGE'));
     reply=async()=>{throw new DOMException('private endpoint','TimeoutError');};await assert.rejects(f.reader.read(target),code('READ_TIMEOUT'));
   }finally{await f.close();}
 });
