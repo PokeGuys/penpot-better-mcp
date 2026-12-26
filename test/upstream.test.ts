@@ -127,3 +127,31 @@ test('missing save support on modern releases cannot select the legacy UI heuris
   adapter['client']={callTool:async()=>text(JSON.stringify({result:{fileId:'file',version:'2.20.0',ready:true,nativeSave:false}}))} as any;
   await assert.rejects(adapter['matches'](target),{code:'PLUGIN_INCOMPATIBLE'});
 });
+
+test('warm inspection checks identity and native saving in one metadata call before confirming edits', async () => {
+  const adapter = new HeadlessAdapter(loadConfig({ PENPOT_MCP_ROUTING: 'explicit' }));
+  const target = { fileId: 'file', pageId: 'page', url: 'https://penpot.example' };
+  const info = { ...target, version: '2.20.0', capabilities: { waitForSave: true } };
+  adapter['sessionRequired'] = true;
+  adapter['session'] = { id: 'managed', socket: {} as any };
+  adapter['browser'] = { isConnected: () => true } as any;
+  adapter['context'] = {} as any;
+  adapter['editor'] = { target, ready: true, page: { isClosed: () => false }, saves: new Set(), pending: true } as any;
+  const scripts: string[] = [];
+  adapter['client'] = { callTool: async ({ arguments: args }: any) => {
+    scripts.push(args.code);
+    return text(JSON.stringify({ result: info }));
+  }} as any;
+  assert(!(await adapter.open(target)).isError);
+  assert.equal(scripts.length, 1);
+  assert.match(scripts[0], /penpot\.currentPage\?\.id!=="page"/);
+  assert.equal(adapter['editor']!.pending, false);
+  adapter['editor']!.pending = true;
+  info.pageId = 'other';
+  await assert.rejects(adapter.open(target), { code: 'CONTEXT_MISMATCH' });
+  info.pageId = target.pageId;
+  info.capabilities.waitForSave = false;
+  await assert.rejects(adapter.open(target), { code: 'PLUGIN_INCOMPATIBLE' });
+  assert.equal(adapter['editor']!.pending, true);
+  assert.equal(scripts.length, 3);
+});

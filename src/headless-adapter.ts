@@ -15,6 +15,17 @@ import { lostTask, normalizeUpstreamResult, persistenceError } from './upstream-
 
 interface FileState { epoch: number; handles: number; }
 interface Binding { file: FileState; epoch: number; }
+type Activation = 'verify' | 'execute' | 'open';
+
+function rejectionCode(result: CallToolResult): string | undefined {
+  const part = result.content[0];
+  if (!result.isError || part?.type !== 'text') return;
+  try {
+    const body = JSON.parse(part.text);
+    return body?.outcomeUnknown === false ? body.code : undefined;
+  } catch { return undefined; }
+}
+
 interface Editor {
   target: DocumentTarget;
   file: FileState;
@@ -238,21 +249,27 @@ export class HeadlessAdapter implements DesignAdapter {
     });
   }
 
-  private activate(target: DocumentTarget, verify = true) {
-    return this.diagnostics.span('activationMs', () => this.activateEditor(target, verify));
+  private activate(target: DocumentTarget, mode: Activation = 'verify') {
+    return this.diagnostics.span('activationMs', () => this.activateEditor(target, mode));
   }
 
-  private async activateEditor(target: DocumentTarget, verify: boolean) {
+  private async activateEditor(target: DocumentTarget, mode: Activation) {
     this.observeLoss();
     if (this.editor?.lost) await this.close(true);
     await this.launch();
     const binding = this.binding(target);
-    // execute_code checks identity inside the dispatched script, avoiding an
-    // extra upstream round trip while still refusing edits in the wrong file.
-    if (verify && this.editor?.ready && !target.pageId && this.editor.target.fileId === target.fileId && await this.matches(target)) return;
-    if (this.editor?.ready && this.editor.target.url === target.url &&
-      ((!verify && (!this.explicit || this.session)) || await this.matches(target))) return;
-    if (this.editor?.ready && this.editor.target.fileId === target.fileId && target.pageId && this.editor.target.url !== target.url) {
+    const sameFile = this.editor?.target.fileId === target.fileId;
+    if (this.editor?.ready && (this.editor.target.url === target.url || (mode !== 'execute' && sameFile && !target.pageId))) {
+      // Both scripts check workspace identity inline. Only the fixed metadata
+      // read may be retried when the page or connection needs to be restored.
+      if (mode === 'execute' && (!this.explicit || this.session)) return;
+      if (mode === 'open' && this.pluginConnected()) {
+        const result = await this.describe(target);
+        const code = rejectionCode(result);
+        if (code !== 'DOCUMENT_CONTEXT_CHANGED' && code !== 'PLUGIN_UNAVAILABLE') return result;
+      } else if (await this.matches(target)) return;
+    }
+    if (this.editor?.ready && sameFile && target.pageId && this.editor.target.url !== target.url) {
       const selected = await this.selectPage(this.editor.target, target);
       if (selected.isError) throw new GatewayError('DOCUMENT_CONTEXT_CHANGED', 'Unable to select this handle\'s page. No user code ran. Use open_page to select the intended page explicitly.');
       return;
@@ -350,10 +367,13 @@ export class HeadlessAdapter implements DesignAdapter {
     throw new GatewayError('CONTEXT_MISMATCH', 'The plugin did not confirm the requested file and page. No edit was dispatched.');
   }
 
+  private pluginConnected() {
+    return (!this.explicit || !!this.session) && (this.config.routing !== 'paired' || this.sockets.size > 0);
+  }
+
   private async matches(target: DocumentTarget) {
     await this.upstream();
-    if (this.explicit && !this.session) return false;
-    if (this.config.routing === 'paired' && !this.sockets.size) return false;
+    if (!this.pluginConnected()) return false;
     const result = await this.call('execute_code', { code: `return {
       fileId: penpot.currentFile?.id, pageId: penpot.currentPage?.id,
       ready: typeof penpotMgmt==="undefined" || !penpotMgmt || penpotMgmt.workspace.status==="ready",
@@ -365,11 +385,15 @@ export class HeadlessAdapter implements DesignAdapter {
     let data;
     try { data=JSON.parse(text.text).result; } catch { return false; }
     if (!data?.ready || data.fileId !== target.fileId || (target.pageId && data.pageId !== target.pageId)) return false;
-    const native=this.sessionRequired && data.nativeSave === true;
-    if (!native && !/^2\.18\./.test(String(data.version)))
+    this.checkSaveSupport(data.version, data.nativeSave);
+    return true;
+  }
+
+  private checkSaveSupport(version: unknown, waitForSave: unknown) {
+    const native = this.sessionRequired && waitForSave === true;
+    if (!native && !/^2\.18\./.test(String(version)))
       throw new GatewayError('PLUGIN_INCOMPATIBLE','Cannot verify native save support. Check the Penpot and MCP versions. Saved reads are still available.');
     if (this.editor) this.editor.nativeSave = native;
-    return true;
   }
 
   private waitForSave() {
@@ -418,26 +442,23 @@ export class HeadlessAdapter implements DesignAdapter {
     throw new GatewayError('SAVE_UNCONFIRMED', 'Penpot has not confirmed saving. Inspect the document before closing or repeating edits.', true);
   }
 
-  async open(target: DocumentTarget) {
-    await this.activate(target);
-    const result = await this.checkedCall(target, `return {
+  private describe(target: DocumentTarget) {
+    return this.checkedCall(target, `return {
       version: penpot.version, fileId: penpot.currentFile.id, fileName: penpot.currentFile.name,
       pageId: penpot.currentPage.id, pages: penpotUtils.getPages(),
       capabilities: { management: typeof penpotMgmt!=="undefined" && !!penpotMgmt,
         waitForSave: typeof penpot.waitForSave==="function", features: penpot.currentFile.features ?? null }
-    };`);
-    if (!result.isError && !target.pageId) {
-      // Bind an unqualified URL to the actual page, including after eviction.
-      const body = result.content.find(item => item.type === 'text');
-      const pageId = body?.type === 'text' && JSON.parse(body.text).result?.pageId;
-      if (!pageId) throw new GatewayError('CONTEXT_MISMATCH', 'The editor did not report an active page.');
-      Object.assign(target, targetPage(target, pageId));
-    }
+    };`, 'describe');
+  }
+
+  async open(target: DocumentTarget) {
+    const result = await this.activate(target, 'open') ?? await this.describe(target);
     const binding = this.binding(target);
     return binding.epoch === binding.file.epoch ? result : { ...result, _meta: { ...result._meta, saveState: 'unknown' } };
   }
 
-  private async checkedCall(target: DocumentTarget, code: string, checkPage = true) {
+  private async checkedCall(target: DocumentTarget, code: string, mode: 'page' | 'file' | 'describe' = 'page') {
+    const checkPage = mode !== 'file';
     const marker = randomUUID();
     const expected = { fileId: target.fileId, pageId: checkPage ? target.pageId ?? null : null };
     const wrongFile = `(typeof penpotMgmt!=="undefined" && penpotMgmt && penpotMgmt.workspace.status!=="ready") || penpot.currentFile?.id!==${JSON.stringify(target.fileId)}`;
@@ -468,6 +489,15 @@ return gatewayValue;` });
         return { content: [{ type: 'text' as const, text: JSON.stringify(publicError(error)) }], isError: true };
       }
     }
+    if (mode === 'describe' && !result.isError) {
+      const body = result.content.find(item => item.type === 'text');
+      const info = body?.type === 'text' && JSON.parse(body.text).result;
+      if (!info?.pageId || info.fileId !== target.fileId || (target.pageId && info.pageId !== target.pageId))
+        throw new GatewayError('CONTEXT_MISMATCH', 'The editor did not confirm the requested file and page.');
+      this.checkSaveSupport(info.version, info.capabilities?.waitForSave);
+      // Bind an unqualified URL to the actual page, including after eviction.
+      if (!target.pageId) Object.assign(target, targetPage(target, info.pageId));
+    }
     // The 2.20 integrated plugin awaits waitForSave after successful code
     // in a ready workspace, even for deferred calls. A thrown script skips
     // that wait and may have changed the file. Keep the fallback in that case.
@@ -484,7 +514,7 @@ return gatewayValue;` });
     this.assertCertain(source);
     // The explicit destination supersedes the source handle's page. An older
     // handle in this file should not force a reload of its original page first.
-    if (!this.editor?.ready || this.editor.lost || this.editor.target.fileId !== source.fileId) await this.activate(source, false);
+    if (!this.editor?.ready || this.editor.lost || this.editor.target.fileId !== source.fileId) await this.activate(source, 'execute');
     this.assertCertain(source);
     const result = await this.selectPage(source, target);
     this.assertCertain(source);
@@ -497,7 +527,7 @@ return gatewayValue;` });
     const result = await this.checkedCall(source, `const id=${JSON.stringify(target.pageId)};
 if(!penpotUtils.getPages().some(p=>p.id===id))return {missingPage:${JSON.stringify(missing)}};
 await penpot.openPage(penpotUtils.getPageById(id));
-return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUtils.getPages()};`, false);
+return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUtils.getPages()};`, 'file');
     if (result.isError) return result;
     const text = result.content.find(item => item.type === 'text');
     const value = text?.type === 'text' ? JSON.parse(text.text).result : undefined;
@@ -511,7 +541,7 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
 
   async prepareExecution(target: DocumentTarget) {
     this.assertCertain(target);
-    await this.activate(target, false);
+    await this.activate(target, 'execute');
     this.assertCertain(target);
   }
 
@@ -534,18 +564,14 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
       }
       throw error;
     }
-    if (result.isError) {
-      const content = result.content[0];
-      let rejection;
-      try { if (content?.type === 'text') rejection = JSON.parse(content.text); } catch { /* unstructured script failure */ }
-      if (rejection?.outcomeUnknown === false && ['PLUGIN_UNAVAILABLE','BUSY','DOCUMENT_CONTEXT_CHANGED'].includes(rejection.code)) {
-        Object.assign(editor, previous);
-        // The server refused before dispatch. Do not run a second call or
-        // attempt to correct ambiguity by choosing another session.
-        if (rejection.code === 'PLUGIN_UNAVAILABLE' && !editor.pending && !editor.saves.size && !editor.saveFailed)
-          await this.close(true);
-        return result;
-      }
+    const rejection = rejectionCode(result);
+    if (rejection === 'PLUGIN_UNAVAILABLE' || rejection === 'BUSY' || rejection === 'DOCUMENT_CONTEXT_CHANGED') {
+      Object.assign(editor, previous);
+      // The server refused before dispatch. Do not run a second call or
+      // attempt to correct ambiguity by choosing another session.
+      if (rejection === 'PLUGIN_UNAVAILABLE' && !editor.pending && !editor.saves.size && !editor.saveFailed)
+        await this.close(true);
+      return result;
     }
     // Tool errors can follow partial edits, so also wait for pending saves on errors.
     if (save === 'wait' || (editor.nativeSave && result.isError)) await this.waitForSave();
