@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createMcpServer } from '../src/server.js';
 import { batchSchema, directChanges, planBatch, rootId, verifyBatch, type Snapshot } from '../src/changes.js';
 import { loadConfig } from '../src/config.js';
 import { clientContext } from '../src/access.js';
@@ -113,18 +116,27 @@ test('queue admission, inspection and cancellation by URL stay scoped to the cli
     submit: async () => { submissions++; start(); await hold; },
   });
   t.after(async () => { release(); await g.shutdown(); });
-  const firstId = randomUUID(), nextId = randomUUID();
+  const firstId = randomUUID(), nextId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const first = g.apply!({ ...input, queueId: firstId });
   await started;
   assert.throws(() => g.queuedByUrl(link, firstId, true), { code: 'ALREADY_DISPATCHED' });
-  const next = g.apply!({ ...input, queueId: nextId });
+  const next = g.apply!({ ...input, queueId: nextId.toUpperCase() });
   assert.deepEqual(g.queuedByUrl(link, nextId, false), { state: 'waiting', ahead: 1 });
   clientContext.run('other', () => {
     assert.deepEqual(g.queuedByUrl(link, nextId, false), { state: 'absent', ahead: 0 });
     assert.throws(() => g.queuedByUrl(link, nextId, true), { code: 'NOT_QUEUED' });
   });
   await assert.rejects(g.apply!({ ...input, queueId: nextId }), { code: 'ALREADY_QUEUED' });
-  assert.deepEqual(g.queuedByUrl(link, nextId, true), { cancelled: true });
+  // Clients can pass the same uppercase UUID they used when submitting the batch.
+  const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+  const server = createMcpServer(g, { name: 'local', role: 'edit' });
+  const client = new Client({ name: 'test', version: '1' });
+  t.after(async () => { await client.close(); await server.close(); });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  const result = await client.callTool({ name: 'queued_edit',
+    arguments: { url: link, queueId: nextId.toUpperCase(), cancel: true } });
+  assert.deepEqual(result.content, [{ type: 'text', text: '{"cancelled":true}' }]);
   const abort = new AbortController();
   const cancelled = g.apply!(input, abort.signal);
   abort.abort();
