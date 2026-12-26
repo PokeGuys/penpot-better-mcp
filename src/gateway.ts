@@ -246,15 +246,14 @@ export class Gateway implements GatewayApi {
     const login = await check(this.reader?.checkLogin?.bind(this.reader));
     const read = login === 'ok' && this.list ? await check(() => this.list!({ limit: 1 })) : 'unchecked';
     let canEdit: boolean | 'unchecked' = 'unchecked';
-    let recovery: unknown;
     const access = file && login === 'ok' ? await check(async () => {
       const result = await this.read(file.url);
       const part = result.content[0];
       if (part?.type === 'text') canEdit = JSON.parse(part.text).canEdit ?? 'unchecked';
-      recovery = result._meta?.recovery;
     }) : 'unchecked';
     const upstream = await upstreamCheck;
     const worker = file ? this.workers.get(this.key(file.fileId)) : undefined;
+    const recovery = file && access === 'ok' ? this.journal?.currentBlock(file.fileId) : undefined;
     return {login, read, upstream, writeMode: this.reader?.changes?.writeMode, editor: worker?.adapter.editorStatus ?? 'unchecked',
       fileRead: access, fileEdit: canEdit, recovery, browsers: this.pool.residentCount, pending: Math.max(0, this.pending - 1),
       ...(login === 'AUTH_REQUIRED' ? {next:'Run ./setup login on the server.'}

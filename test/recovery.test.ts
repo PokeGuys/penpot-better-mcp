@@ -26,7 +26,8 @@ test('queued reads include late recovery holds within the response size limit', 
     documentation: async () => ok, release() {}, close: async () => {},
   }), site, 10000, undefined, 1, {
     clear() {}, checkLogin: async () => {},
-    read: async () => {
+    read: async target => {
+      if (target.fileId !== file) return { ...ok, _meta: { recovery: 'unrelated reader metadata' } };
       await journal.suspend(file, new GatewayError('SAVE_UNCONFIRMED', 'unsaved', true));
       return response;
     },
@@ -35,8 +36,11 @@ test('queued reads include late recovery holds within the response size limit', 
   const status = await gateway.status(url);
   assert.equal(lookup.mock.callCount(), 1);
   assert.equal(status.fileRead, 'ok');
-  assert.equal((status.recovery as { reason: string }).reason, 'SAVE_UNCONFIRMED');
+  assert.equal(status.recovery?.reason, 'SAVE_UNCONFIRMED');
   assert.equal(ok.content[0].text, '{}');
+  const other = await gateway.status(url.replace(file, randomUUID()));
+  assert.equal(other.recovery, undefined, 'Only the local journal can suspend a file');
+  assert.equal(lookup.mock.callCount(), 2);
 
   const room = 4 * 1024 * 1024 - Buffer.byteLength('{"name":""}');
   response = { content: [{ type: 'text', text: JSON.stringify({ name: '字'.repeat(Math.floor(room / 3)) }) }] };
