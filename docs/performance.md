@@ -17,6 +17,12 @@ Looking up just one rectangle on the same page took **36.22 ms** via `read_docum
 
 A deferred change followed by a saved read took 1,505.14 ms in one trial. The 2.20 Plugin includes a native save wait. Node RSS after the cold saved scan was 252.9 MiB, including test and serialization work. Chromium used no processes on that path. Browser processes after the cold Plugin scan summed to 2,042 MiB RSS. Summed RSS can count shared pages more than once. Results describe this workload and host load only.
 
+## Repeated reads across gateway versions
+
+The README and the read comparisons with the Plugin and subtrees used a gateway that reparsed JSON after every 304. A separate test compared `9521ca1` and `160be39` over HTTP MCP on Penpot 2.20.0. Both read the same 3,000 rectangles in batches of 1,000, alternating which version went first. Each scan checked the same six fields outside the timer. Across 80 warm scans per version, p50 / p95 / max fell from **49.03 / 56.35 / 66.31 ms** to **12.49 / 16.11 / 17.99 ms**. Both versions revalidated each batch with Penpot.
+
+The [read index](browserless-reads.md) trades heap space for less decoding and sorting. In three runs with synthetic files totaling 14.8 MiB, median retained Node heap after garbage collection grew by 24.92 MiB. A 24,000-rectangle file exceeded the index budget. Over 90 alternating trials, summary p50 fell from 100.03 to 4.42 ms, while a single shape took about 99 ms on both versions.
+
 ## Batch edits over HTTP MCP
 
 The [write benchmark](../test/write/mcp.ts) compares `apply_changes` in its default mode with a hand-written `execute_code` script using the official plugin. Both use the same gateway with on-disk recovery and equivalent files of independent root rectangles. The clock runs from the client call through confirmed save. This includes the direct tool's built-in preflight and readback. After timing each pair, the test independently checks the saved results on both files. No preview, fixture creation or independent check is timed.
@@ -46,7 +52,7 @@ A separate comparison used the same target object and verified its fields. Full 
 | `get-page` subtree | 52.32 | 975 | 51.48 / 55.36 | 975 |
 | `get-page` second page | 20.45 | 83,166 | 18.96 / 23.92 | 83,166 |
 
-Statistics required 307 bytes. The empty design token response had no body. Subtrees saved substantial cold transfer. A revalidated full file was faster on repeated lookups despite reparsing JSON. Use [snapshot reads](browserless-reads.md) for pagination and changes that depend on a version. Network latency, server load and file structure can change the comparison.
+Statistics required 307 bytes. The empty design token response had no body. Subtrees saved substantial cold transfer. Repeated lookups were faster with a revalidated full file in this run. Use [snapshot reads](browserless-reads.md) for pagination and changes that depend on a version. Network latency, server load and file structure can change the comparison.
 
 ## Browser isolation
 
