@@ -63,14 +63,21 @@ export class DocumentWorker {
     if (usesEditor) { clearTimeout(this.idle); this.pending++; }
     const result = this.queue.enqueue(async () => {
       try {
-        if (job) checkCancelled(job);
-        const blocked=this.recovery && await this.recovery.journal.lookup(this.recovery.fileId);
-        if (!blocked) await this.queue.switchTo(this);
-        else if (operation!=='read_document' && operation!=='close_document')
-          await this.recovery!.journal.assertReady(this.recovery!.fileId);
-        return await this.diagnostics.run(operation, queuedAt, queuedAhead,
-          // apply_changes acquires a browser slot only after selecting the route inside this FIFO.
-          () => this.protect(()=>this.scheduler && operation !== 'apply_changes' ? this.scheduler.run(operation, task) : task()), this.scheduler?.id);
+        return await this.diagnostics.run(operation, queuedAt, queuedAhead, async () => {
+          if (job) checkCancelled(job);
+          const blocked = this.recovery && await this.recovery.journal.lookup(this.recovery.fileId);
+          if (!blocked) await this.queue.switchTo(this);
+          else if (operation !== 'read_document' && operation !== 'close_document')
+            await this.recovery!.journal.assertReady(this.recovery!.fileId);
+
+          // Keep the file FIFO through the HTTP request, but hold the browser slot only
+          // for the save barrier. Browser batches reacquire it after choosing their route.
+          if (operation === 'read_document' || operation === 'apply_changes') {
+            if (!blocked) await this.drainEditor();
+            return this.protect(task);
+          }
+          return this.protect(() => this.scheduler ? this.scheduler.run(operation, task) : task());
+        }, this.scheduler?.id);
       }
       finally {
         if (usesEditor) { this.pending--; this.scheduleIdle(); }
@@ -109,10 +116,7 @@ export class DocumentWorker {
   }
   inspect(handle: string) { return this.serial('inspect_document', () => this.adapter.open(this.target(handle))); }
   readSaved<T>(task: () => Promise<T>) {
-    return this.serial('read_document', async () => {
-      if (!this.recovery || !await this.recovery.journal.lookup(this.recovery.fileId)) await this.savePending();
-      return task();
-    });
+    return this.serial('read_document', task);
   }
   openPage(handle: string, pageId: string) {
     return this.serial('open_page', async () => {
@@ -130,7 +134,6 @@ export class DocumentWorker {
     const job: QueuedEdit = { state: 'waiting', owner: currentClient(), id: batch.queueId, signal };
     return this.serial('apply_changes', async () => {
       const store = this.reader!.changes!;
-      await this.drainEditor();
       checkCancelled(job);
       const before = await store.snapshot(target);
       const plan = planBatch(batch, before, store.writeMode === 'browser', liveEditor());

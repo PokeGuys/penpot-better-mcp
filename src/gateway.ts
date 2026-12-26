@@ -136,12 +136,13 @@ export class Gateway implements GatewayApi {
     } catch (error) { return this.reject<Awaited<ReturnType<SavedDocumentReader['read']>>>('read_document', error); }
     return this.dispatch('read_document', () => this.workers.get(this.key(target.fileId)) ?? this.create(target.fileId),
       entry => entry.worker.readSaved(async () => {
-        const result=await this.reader!.read(target, options);
-        const recovery=await this.journal?.lookup(target.fileId);
+        const result = await this.reader!.read(target, options);
+        const recovery = this.journal?.currentBlock(target.fileId);
         if (!recovery) return result;
-        const part=result.content[0];
-        if (part.type==='text') part.text=JSON.stringify({...JSON.parse(part.text),recovery});
-        return {...result,_meta:{...result._meta,recovery}};
+        const content = [...result.content];
+        const part = content[0];
+        if (part?.type === 'text') content[0] = { ...part, text: JSON.stringify({ ...JSON.parse(part.text), recovery }) };
+        return { ...result, content, _meta: { ...result._meta, recovery } };
       }));
   }
   async pendingReviews() {
@@ -237,20 +238,22 @@ export class Gateway implements GatewayApi {
       catch (error) { return error instanceof GatewayError ? error.code : 'unavailable'; }
     };
     const adapter = this.adapter();
+    // The sidecar probe is independent of the signed-in backend checks.
+    const upstreamCheck = check(adapter.checkUpstream?.bind(adapter));
     const login = await check(this.reader?.checkLogin?.bind(this.reader));
-    const [upstream,read] = await Promise.all([
-      check(adapter.checkUpstream?.bind(adapter)),
-      login === 'ok' ? check(this.list ? () => this.list!({limit:1}) : undefined) : 'unchecked',
-    ]);
+    const read = login === 'ok' && this.list ? await check(() => this.list!({ limit: 1 })) : 'unchecked';
     let canEdit: boolean | 'unchecked' = 'unchecked';
+    let recovery: unknown;
     const access = file && login === 'ok' ? await check(async () => {
       const result = await this.read(file.url);
       const part = result.content[0];
-      if (part.type === 'text') canEdit = JSON.parse(part.text).canEdit ?? 'unchecked';
+      if (part?.type === 'text') canEdit = JSON.parse(part.text).canEdit ?? 'unchecked';
+      recovery = result._meta?.recovery;
     }) : 'unchecked';
+    const upstream = await upstreamCheck;
     const worker = file ? this.workers.get(this.key(file.fileId)) : undefined;
     return {login, read, upstream, writeMode: this.reader?.changes?.writeMode, editor: worker?.adapter.editorStatus ?? 'unchecked',
-      fileRead: access, fileEdit: canEdit, recovery: file && access==='ok' ? await this.journal?.lookup(file.fileId) : undefined, browsers: this.pool.residentCount, pending: Math.max(0, this.pending - 1),
+      fileRead: access, fileEdit: canEdit, recovery, browsers: this.pool.residentCount, pending: Math.max(0, this.pending - 1),
       ...(login === 'AUTH_REQUIRED' ? {next:'Run ./setup login on the server.'}
         : upstream !== 'ok' && read === 'ok' ? {next:'Saved reads are available. Check ./setup status before using browser tools.'} : {})};
   }

@@ -35,8 +35,14 @@ export class RecoveryJournal {
     return join(this.directory!, this.filename(file));
   }
 
+  // Within a queued read, lookup has already checked disk. An eviction can
+  // still suspend the file while the backend is responding.
+  currentBlock(file: string) {
+    return this.blocked.get(file);
+  }
+
   async lookup(file: string): Promise<Recovery | undefined> {
-    const blocked = this.blocked.get(file);
+    const blocked = this.currentBlock(file);
     if (blocked || this.active.has(file) || !this.directory) return blocked;
     try {
       const marker = record.parse(JSON.parse(await readFile(this.path(file), 'utf8')));

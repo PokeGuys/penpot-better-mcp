@@ -15,6 +15,29 @@ const site = 'https://design.example',
 const url = site + '/#/workspace?team-id=' + randomUUID() + '&file-id=' + file;
 const ok = { content: [{ type: 'text' as const, text: '{}' }] };
 
+test('status uses one queued journal lookup and includes a hold raised during the saved read', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pbm-'));
+  const journal = new RecoveryJournal(site, dir);
+  const lookup = t.mock.method(journal, 'lookup');
+  const gateway = new Gateway(() => ({
+    hasResources: false, open: async () => ok, openPage: async () => ok, flush: async () => ok,
+    flushPending: async () => {}, execute: async () => ok, exportShape: async () => ok,
+    documentation: async () => ok, release() {}, close: async () => {},
+  }), site, 10000, undefined, 1, {
+    clear() {}, checkLogin: async () => {},
+    read: async () => {
+      await journal.suspend(file, new GatewayError('SAVE_UNCONFIRMED', 'unsaved', true));
+      return ok;
+    },
+  }, journal);
+  t.after(async () => { await gateway.shutdown(); await rm(dir, { recursive: true, force: true }); });
+  const status = await gateway.status(url);
+  assert.equal(lookup.mock.callCount(), 1);
+  assert.equal(status.fileRead, 'ok');
+  assert.equal((status.recovery as { reason: string }).reason, 'SAVE_UNCONFIRMED');
+  assert.equal(ok.content[0].text, '{}');
+});
+
 test('durable intent survives a crash, contains no design data and can only be cleared by its owner', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'pbm-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

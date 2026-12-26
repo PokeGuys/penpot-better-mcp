@@ -263,6 +263,32 @@ test('saved reads do not keep an editor resident',async()=>{
   }finally{await g.shutdown();}
 });
 
+test('slow saved reads release browser capacity after flushing but retain the file queue', { timeout: 5000 }, async () => {
+  const started = gate(), release = gate();
+  const f = fixture(1);
+  const g = f.gateway;
+  const handle = (await g.open(url(1))).documentHandle!;
+  const worker = g['workers'].values().next().value!.worker;
+  let flushed = false;
+  f.adapters.get(id(1))!.flushPending = async () => { flushed = true; };
+  try {
+    const read = worker.readSaved(async () => {
+      started.resolve();
+      await release.promise;
+    });
+    await started.promise;
+    assert(flushed);
+    const edit = g.execute(handle, 'after read');
+    const opening = g.open(url(2));
+    assert(await Promise.race([opening, delay(1000, false, { ref: false })]), 'a backend read held the only browser slot');
+    assert.deepEqual([...f.live], [id(2)]);
+    assert.equal(f.executions.length, 0);
+    release.resolve();
+    await Promise.all([read, edit, opening]);
+    assert.deepEqual(f.executions, [id(1)]);
+  } finally { release.resolve(); await g.shutdown(); }
+});
+
 test('version checks run inside the file queue after the previous save, including for different handles',async()=>{
   let version='a'.repeat(64),writes=0,saved=false;
   const adapter:DesignAdapter={hasResources:false,open:async()=>ok,openPage:async()=>ok,
