@@ -146,7 +146,7 @@ test('credential rotation, missing ETags, errors and the four-file LRU invalidat
   }finally{await f.close();}
 });
 
-test('304 reuses one small read index while each projection, refresh and invalidation stays independent', async t => {
+test('304 reuses a read index while each projection, refresh and invalidation stays independent', async t => {
   let count = 3;
   const f = await fixture(async (_input, init) => {
     const tag = '"' + count + '"';
@@ -167,13 +167,33 @@ test('304 reuses one small read index while each projection, refresh and invalid
   assert.equal(subset.total, 1);
   assert.deepEqual(subset.missingShapeIds, [id(99)]);
   await f.reader.read(parseDocument(url(5), base));
-  assert.equal(cache.get(id(1))!.index, undefined);
+  assert.equal(cache.get(id(1))!.index, index);
   assert.deepEqual(data(await f.reader.read(target, { view: 'shapes', fields: ['name'], limit: 1 })), first);
   count++;
   await assert.rejects(f.reader.read(target, { snapshotId: first.snapshotId }), code('SNAPSHOT_CHANGED'));
   assert.equal(data(await f.reader.read(target)).pages[0].shapeCount, count);
   f.reader.invalidate(target.fileId);
   assert(!cache.has(target.fileId));
+});
+
+test('decoded indices share an 8 MiB input budget independently of the serialized LRU', async t => {
+  const padding = 'x'.repeat(3 * 1024 * 1024);
+  const f = await fixture(async (_input, init) => {
+    if (new Headers(init?.headers).has('if-none-match')) return new Response(null, { status: 304 });
+    return Response.json({ ...makeFile(1, JSON.parse(String(init?.body)).id), padding }, { headers: { etag: '"v1"' } });
+  });
+  t.after(f.close);
+  const cache = f.reader['cache'];
+  const read = (i: number) => f.reader.read(parseDocument(url(i), base));
+  await read(1);
+  await read(2);
+  await read(1); // File 2 is now the least recently read.
+  await read(3);
+  assert(cache.get(id(1))!.index && cache.get(id(3))!.index);
+  assert.equal(cache.get(id(2))!.index, undefined);
+  assert.equal(data(await read(2)).pages[0].shapeCount, 1);
+  assert(cache.get(id(2))!.index);
+  assert.equal(cache.get(id(1))!.index, undefined);
 });
 
 test('large shape reads paginate deterministically, project fields and detect changed snapshots',async()=>{
@@ -206,7 +226,7 @@ test('incompatible responses, backend limits, auth, timeouts and response/output
     let canceled=false;
     reply=async()=>new Response(new ReadableStream({pull(c){c.enqueue(new Uint8Array(1024*1024));},cancel(){canceled=true;}}),{headers:{'content-type':'application/json'}});
     await assert.rejects(f.reader.read(target),code('READ_TOO_LARGE'));assert(canceled);
-    const huge=makeFile();huge.data.pagesIndex[pageId].objects[id(10)].content={text:'x'.repeat(4*1024*1024)};
+    const huge=makeFile();huge.data.pagesIndex[pageId].objects[id(10)].content={text:'x'.repeat(8*1024*1024)};
     reply=async()=>response(huge);
     await f.reader.read(target);
     assert.equal(f.reader['cache'].get(target.fileId)!.index, undefined);

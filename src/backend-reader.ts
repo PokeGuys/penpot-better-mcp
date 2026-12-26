@@ -51,7 +51,7 @@ interface BackendResponse {
 }
 const defaultFields = ['id', 'name', 'type', 'parentId', 'frameId', 'x', 'y', 'width', 'height', 'rotation', 'hidden', 'shapes'];
 const maxResponseBytes = 32 * 1024 * 1024;
-const maxIndexedBytes = 4 * 1024 * 1024;
+const maxIndexedBytes = 8 * 1024 * 1024;
 const maxOutputBytes = 4 * 1024 * 1024;
 
 function object(value: unknown): value is ObjectData { return !!value && typeof value === 'object' && !Array.isArray(value); }
@@ -75,24 +75,24 @@ function parseFile(raw: Buffer, fileId: string): FileData {
   return value as unknown as FileData;
 }
 
-// Only read projections use this index. A write snapshot gets a separate, fresh parse.
+interface IndexedPage { objects: PageData['objects']; sortedIds?: string[] }
+
+// Retain only the fields needed for reads. Write snapshots always get a fresh parse.
 function indexFile(raw: Buffer, fileId: string) {
-  const file = parseFile(raw, fileId);
-  const pages = file.data.pages.map(id => {
-    const { name, objects } = file.data.pagesIndex[id];
+  const { id, name, revn, vern, permissions, data } = parseFile(raw, fileId);
+  const byPage = new Map<string, IndexedPage>();
+  const pages = data.pages.map(id => {
+    const { name, objects } = data.pagesIndex[id];
+    byPage.set(id, { objects });
     return { id, name, shapeCount: Object.keys(objects).length - Number(Object.hasOwn(objects, rootId)) };
   });
-  return { file, pages, sortedIds: new Map<string, string[]>() };
+  const canEdit = typeof permissions?.canEdit === 'boolean' ? permissions.canEdit : undefined;
+  return { file: { id, name, revision: revn, version: vern }, pages, byPage, canEdit };
 }
 
-function shapeIds(page: PageData, sortedIds: Map<string, string[]>, requested?: string[]) {
+function shapeIds(page: IndexedPage, requested?: string[]) {
   if (requested) return [...new Set(requested)].filter(id => id !== rootId && Object.hasOwn(page.objects, id)).sort();
-  let ids = sortedIds.get(page.id);
-  if (!ids) {
-    ids = Object.keys(page.objects).filter(id => id !== rootId).sort();
-    sortedIds.set(page.id, ids);
-  }
-  return ids;
+  return page.sortedIds ??= Object.keys(page.objects).filter(id => id !== rootId).sort();
 }
 
 type DirectoryEntry = { id: string; name: string; teamId: unknown; projectId: unknown };
@@ -144,10 +144,19 @@ export class BackendReader implements SavedDocumentReader {
   private remove(id: string) { const entry = this.cache.get(id); if (entry) this.cacheBytes -= entry.raw.length; this.cache.delete(id); }
   private remember(id: string, value: BackendResponse) {
     this.remove(id);
-    // At most four serialized files (32 MiB total) and one small read index.
-    if (value.index) for (const entry of this.cache.values()) entry.index = undefined;
-    while (this.cache.size && (this.cache.size >= 4 || this.cacheBytes + value.raw.length > maxResponseBytes)) this.remove(this.cache.keys().next().value!);
-    this.cache.set(id, value); this.cacheBytes += value.raw.length;
+    // Keep serialized files for ETag revalidation even when a decoded index no longer fits.
+    while (this.cache.size && (this.cache.size >= 4 || this.cacheBytes + value.raw.length > maxResponseBytes))
+      this.remove(this.cache.keys().next().value!);
+    if (value.index && this.cacheBytes + value.raw.length > maxIndexedBytes) {
+      let remaining = maxIndexedBytes - value.raw.length;
+      for (const entry of [...this.cache.values()].reverse()) {
+        if (!entry.index) continue;
+        if (entry.raw.length <= remaining) remaining -= entry.raw.length;
+        else entry.index = undefined;
+      }
+    }
+    this.cache.set(id, value);
+    this.cacheBytes += value.raw.length;
   }
   private async cookieHeader(url: URL): Promise<string> {
     let cookies: Cookie[];
@@ -388,23 +397,21 @@ export class BackendReader implements SavedDocumentReader {
   }
   private async readSelected(target: DocumentTarget, options: z.output<typeof readOptionsSchema>): Promise<CallToolResult> {
     // Omitting features asks Penpot to resolve pointer/objects maps on the server.
-    const { file, pages, sortedIds, snapshotId, large } = await this.diagnostics.span('backendMs', () =>
+    const { file, pages, byPage, canEdit, snapshotId, large } = await this.diagnostics.span('backendMs', () =>
       this.request('get-file', { id: target.fileId }, entry => {
         const index = entry.index ?? indexFile(entry.raw, target.fileId);
         if (entry.raw.length <= maxIndexedBytes) entry.index = index;
         return { ...index, snapshotId: entry.snapshotId, large: entry.raw.length > maxOutputBytes };
       }));
     if (options.snapshotId && options.snapshotId !== snapshotId) throw new GatewayError('SNAPSHOT_CHANGED', 'The saved file changed between reads. Restart pagination with the new snapshot.');
-    const pageId = options.pageId ?? target.pageId ?? file.data.pages[0];
-    const selected = file.data.pagesIndex[pageId];
-    if ((options.pageId || target.pageId || options.view === 'shapes') && (!selected || !file.data.pages.includes(pageId))) throw new GatewayError('INVALID_PAGE', 'The requested page is not in this file.');
-    const output: ObjectData = {source: 'backend', consistency: 'saved', snapshotId,
-      file: {id: file.id, name: file.name, revision: file.revn, version: file.vern}, pages};
-    if ('permissions' in file && object(file.permissions) && typeof file.permissions.canEdit === 'boolean')
-      output.canEdit = file.permissions.canEdit;
-    if (options.view === 'shapes') {
+    const pageId = options.pageId ?? target.pageId ?? pages[0]?.id;
+    const selected = byPage.get(pageId);
+    if (!selected && (options.pageId || target.pageId || options.view === 'shapes'))
+      throw new GatewayError('INVALID_PAGE', 'The requested page is not in this file.');
+    const output: ObjectData = { source: 'backend', consistency: 'saved', snapshotId, file, pages, canEdit };
+    if (options.view === 'shapes' && selected) {
       // Stable ID order plus snapshotId lets callers detect edits between batches.
-      const ids = shapeIds(selected, sortedIds, options.shapeIds);
+      const ids = shapeIds(selected, options.shapeIds);
       const fields = [...new Set(['id', ...(options.fields ?? defaultFields)])];
       let bytes = 0;
       const shapes = ids.slice(options.offset, options.offset + options.limit).map(id => {
