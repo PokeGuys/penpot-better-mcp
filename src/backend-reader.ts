@@ -52,7 +52,7 @@ interface BackendResponse {
 }
 const defaultFields = ['id', 'name', 'type', 'parentId', 'frameId', 'x', 'y', 'width', 'height', 'rotation', 'hidden', 'shapes'];
 const maxResponseBytes = 32 * 1024 * 1024;
-const maxIndexedBytes = 8 * 1024 * 1024;
+const maxIndexedBytes = 16 * 1024 * 1024;
 const maxSummaryBytes = 64 * 1024;
 const maxOutputBytes = 4 * 1024 * 1024;
 
@@ -98,15 +98,12 @@ function indexFile(raw: Buffer, fileId: string) {
 function readIndex(entry: BackendResponse, fileId: string, summaryOnly: boolean) {
   if (entry.index) return entry.index;
   if (summaryOnly && entry.summary) return { ...entry.summary, byPage: undefined };
-  const index = indexFile(entry.raw, fileId);
-  if (entry.raw.length <= maxIndexedBytes) entry.index = index;
-  else if (summaryOnly) {
-    // A large file can still have a tiny page list. Keep no reference to its objects.
-    const { file, pages, canEdit } = index;
-    const summary = { file, pages, canEdit };
-    if (Buffer.byteLength(JSON.stringify(summary)) <= maxSummaryBytes) entry.summary = summary;
-  }
-  return index;
+  return entry.index = indexFile(entry.raw, fileId);
+}
+
+function smallSummary({ file, pages, canEdit }: ReturnType<typeof indexFile>) {
+  const summary = { file, pages, canEdit };
+  return Buffer.byteLength(JSON.stringify(summary)) <= maxSummaryBytes ? summary : undefined;
 }
 
 function shapeIds(page: IndexedPage, requested?: string[]) {
@@ -170,11 +167,17 @@ export class BackendReader implements SavedDocumentReader {
     while (this.cache.size && (this.cache.size >= 4 || this.cacheBytes + value.raw.length > maxResponseBytes))
       this.remove(this.cache.keys().next().value!);
     if (value.index && this.cacheBytes + value.raw.length > maxIndexedBytes) {
-      let remaining = maxIndexedBytes - value.raw.length;
-      for (const entry of [...this.cache.values()].reverse()) {
+      // Fit as many decoded files as possible. Existing indices win ties so
+      // cycling through equal-sized files cannot evict every index in turn.
+      let remaining = maxIndexedBytes;
+      const entries = [...this.cache.values(), value].sort((a, b) => a.raw.length - b.raw.length);
+      for (const entry of entries) {
         if (!entry.index) continue;
         if (entry.raw.length <= remaining) remaining -= entry.raw.length;
-        else entry.index = undefined;
+        else {
+          entry.summary ??= smallSummary(entry.index);
+          entry.index = undefined;
+        }
       }
     }
     this.cache.set(id, value);
