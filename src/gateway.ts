@@ -73,8 +73,8 @@ export class Gateway implements GatewayApi {
     const shared = [...this.workers.values()].find(e=>e.fileId===fileId)?.worker.queue;
     const slot=this.pool.register(()=>worker.retire(),()=>adapter.hasResources);
     const worker:DocumentWorker=new DocumentWorker(adapter,this.baseUrl,this.idleMs,this.diagnostics,slot,shared,this.reader,
-      this.journal && {journal:this.journal,fileId});
-    const entry = {key,fileId,adapter,pending:0,worker};
+      this.journal && {journal:this.journal,fileId}, () => this.forgetEmpty(entry));
+    const entry: Entry = {key,fileId,adapter,pending:0,worker};
     this.workers.set(key,entry);
     return entry;
   }
@@ -102,11 +102,14 @@ export class Gateway implements GatewayApi {
   }
   private disposeEmpty(entry: Entry) {
     if (entry.pending || entry.worker.documentCount || entry.disposing || this.stopping) return;
-    entry.disposing = entry.worker.shutdown().then(() => {
-      if (this.workers.get(entry.key) === entry) this.workers.delete(entry.key);
-    }).catch(() => {
-      // Keep the adapter if it refuses to confirm saving. No forced eviction.
+    entry.disposing = entry.worker.shutdown().then(() => this.forgetEmpty(entry)).catch(() => {
+      // Keep the adapter until the idle retry can confirm saving.
     }).finally(() => { entry.disposing = undefined; });
+  }
+  private forgetEmpty(entry: Entry) {
+    // A new request may already be waiting behind idle reclamation.
+    if (!entry.pending && !entry.worker.documentCount && this.workers.get(entry.key) === entry)
+      this.workers.delete(entry.key);
   }
   private target(handle: string) {
     const entry = this.handles.get(handle);

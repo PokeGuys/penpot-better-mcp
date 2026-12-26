@@ -20,7 +20,8 @@ export class DocumentWorker {
   private stopping = false;
   constructor(private readonly adapter: DesignAdapter, private readonly baseUrl: string, private readonly idleMs = 600_000, private readonly diagnostics = new Diagnostics(), private readonly scheduler?: WorkerScheduler,
     readonly queue = new FileQueue(), private readonly reader?: SavedDocumentReader,
-    private readonly recovery?: {journal:RecoveryJournal;fileId:string}) {
+    private readonly recovery?: {journal:RecoveryJournal;fileId:string},
+    private readonly onIdleClose?: () => void) {
     this.adapter.onSaveRequest?.(id=>this.reader?.invalidate?.(id));
   }
   get documentCount() { return this.documents.size; }
@@ -94,7 +95,7 @@ export class DocumentWorker {
       this.idle = undefined;
       this.last = this.queue.enqueue(() => this.diagnostics.run('idle_reclaim', performance.now(), 0,
         () => this.scheduler ? this.scheduler.close(() => this.closeAdapter()) : this.closeAdapter(), this.scheduler?.id))
-        .catch(() => {
+        .then(this.onIdleClose, () => {
           // A live editor with unconfirmed saves stays open. Recheck next idle
           // interval instead of leaving it resident forever after one failure.
           this.scheduleIdle();

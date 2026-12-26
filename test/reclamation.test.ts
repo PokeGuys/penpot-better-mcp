@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { DesignAdapter } from '../src/adapter.js';
 import { DocumentWorker } from '../src/document-worker.js';
+import { Gateway } from '../src/gateway.js';
 import { GatewayError } from '../src/errors.js';
 import { Diagnostics } from '../src/diagnostics.js';
 
@@ -10,6 +11,21 @@ const base = 'https://penpot.example', url = base + '/#/workspace?team-id=111111
 function fake(): DesignAdapter { return {hasResources:false,open:async()=>ok,openPage:async()=>ok,execute:async()=>ok,flush:async()=>ok,flushPending:async()=>{},exportShape:async()=>ok,documentation:async()=>ok,release:()=>{},close:async()=>{}}; }
 const delay = (ms:number) => new Promise(r=>setTimeout(r,ms));
 async function until(check:()=>boolean) { const end=Date.now()+2000; while(!check()) { assert(Date.now()<end,'timed out'); await delay(5); } }
+
+test('an empty worker is released after its failed shutdown succeeds on idle retry', async () => {
+  const adapter = fake();
+  let attempts = 0;
+  adapter.open = async () => ({ ...ok, isError: true });
+  adapter.close = async () => {
+    if (++attempts === 1) throw new GatewayError('SAVE_UNCONFIRMED', 'hold', true);
+  };
+  const gateway = new Gateway(() => adapter, base, 20);
+  try {
+    assert.equal((await gateway.open(url)).result.isError, true);
+    await until(() => attempts === 2);
+    assert.equal(gateway['workers'].size, 0);
+  } finally { await gateway.shutdown(); }
+});
 
 test('closing a superseded handle flushes without retiring other handles; last close releases worker', async () => {
   const adapter=fake(); let flushes=0, closes=0, releases=0;
