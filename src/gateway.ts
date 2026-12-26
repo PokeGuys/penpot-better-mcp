@@ -8,7 +8,7 @@ import { parseDocument, targetPage } from './document.js';
 import { Diagnostics, type Operation } from './diagnostics.js';
 import { GatewayError } from './errors.js';
 import { WorkerPool } from './worker-pool.js';
-import type { ListOptions, ReadOptions, SavedDocumentReader } from './backend-reader.js';
+import { encodeReadOutput, type ListOptions, type ReadOptions, type SavedDocumentReader } from './backend-reader.js';
 
 export type GatewayApi = Pick<DocumentWorker, 'open' | 'openPage' | 'inspect' | 'execute' | 'flush' | 'export' | 'documentation' | 'closeDocument' | 'shutdown'> & {
   read?: (url: string, options?: ReadOptions) => ReturnType<SavedDocumentReader['read']>;
@@ -141,7 +141,7 @@ export class Gateway implements GatewayApi {
         if (!recovery) return result;
         const content = [...result.content];
         const part = content[0];
-        if (part?.type === 'text') content[0] = { ...part, text: JSON.stringify({ ...JSON.parse(part.text), recovery }) };
+        if (part?.type === 'text') content[0] = { ...part, text: encodeReadOutput({ ...JSON.parse(part.text), recovery }) };
         return { ...result, content, _meta: { ...result._meta, recovery } };
       }));
   }

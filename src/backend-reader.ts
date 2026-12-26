@@ -59,10 +59,13 @@ function incompatible(): never { throw new GatewayError('BACKEND_INCOMPATIBLE', 
 function parseJson(raw: Buffer): unknown {
   try { return JSON.parse(raw.toString('utf8')); } catch { incompatible(); }
 }
-function outputJson(output: ObjectData): CallToolResult {
+export function encodeReadOutput(output: ObjectData): string {
   const text = JSON.stringify(output);
   if (Buffer.byteLength(text) > maxOutputBytes) throw new GatewayError('READ_OUTPUT_TOO_LARGE', 'Request fewer items or fields (4 MiB output limit).');
-  return {content: [{type: 'text', text}]};
+  return text;
+}
+function outputJson(output: ObjectData): CallToolResult {
+  return {content: [{type: 'text', text: encodeReadOutput(output)}]};
 }
 function parseFile(raw: Buffer, fileId: string): FileData {
   const value = parseJson(raw);

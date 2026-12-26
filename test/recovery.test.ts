@@ -15,10 +15,11 @@ const site = 'https://design.example',
 const url = site + '/#/workspace?team-id=' + randomUUID() + '&file-id=' + file;
 const ok = { content: [{ type: 'text' as const, text: '{}' }] };
 
-test('status uses one queued journal lookup and includes a hold raised during the saved read', async t => {
+test('queued reads include late recovery holds within the response size limit', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'pbm-'));
   const journal = new RecoveryJournal(site, dir);
   const lookup = t.mock.method(journal, 'lookup');
+  let response = ok;
   const gateway = new Gateway(() => ({
     hasResources: false, open: async () => ok, openPage: async () => ok, flush: async () => ok,
     flushPending: async () => {}, execute: async () => ok, exportShape: async () => ok,
@@ -27,7 +28,7 @@ test('status uses one queued journal lookup and includes a hold raised during th
     clear() {}, checkLogin: async () => {},
     read: async () => {
       await journal.suspend(file, new GatewayError('SAVE_UNCONFIRMED', 'unsaved', true));
-      return ok;
+      return response;
     },
   }, journal);
   t.after(async () => { await gateway.shutdown(); await rm(dir, { recursive: true, force: true }); });
@@ -36,6 +37,10 @@ test('status uses one queued journal lookup and includes a hold raised during th
   assert.equal(status.fileRead, 'ok');
   assert.equal((status.recovery as { reason: string }).reason, 'SAVE_UNCONFIRMED');
   assert.equal(ok.content[0].text, '{}');
+
+  const room = 4 * 1024 * 1024 - Buffer.byteLength('{"name":""}');
+  response = { content: [{ type: 'text', text: JSON.stringify({ name: '字'.repeat(Math.floor(room / 3)) }) }] };
+  await assert.rejects(gateway.read(url), { code: 'READ_OUTPUT_TOO_LARGE' });
 });
 
 test('durable intent survives a crash, contains no design data and can only be cleared by its owner', async t => {
