@@ -99,6 +99,34 @@ test('dashboard discovery uses fresh scoped reads and returns only active names,
   } finally { await gateway.shutdown(); await f.close(); }
 });
 
+test('team search filters unavailable projects before paging and builds only the selected paths and links', async t => {
+  const teamId = id(0), projectId = id(3);
+  const f = await fixture(async (input, init) => {
+    const command = new URL(String(input)).pathname.split('/').at(-1);
+    if (command === 'get-teams') return Response.json([{ id: teamId, name: 'Design' }]);
+    if (command === 'get-projects') return Response.json([
+      { id: projectId, teamId, name: 'UI' },
+      { id: id(4), teamId, name: 'Old', deletedAt: 'yesterday' },
+      { id: id(5), teamId: id(8), name: 'Other' },
+    ]);
+    assert.equal(command, 'search-files');
+    assert.deepEqual(JSON.parse(String(init?.body)), { teamId, searchTerm: 'Library' });
+    return Response.json([3, 4, 5, 3, 3].map((project, i) => ({
+      id: id(5 - i), name: 'Library', projectId: id(project), deletedAt: i === 3, url: 'https://evil.example',
+    })));
+  });
+  t.after(f.close);
+  const options = { searchFiles: true, teamId, query: 'Library', limit: 1 };
+  const first = data(await f.reader.list(options));
+  assert.equal(first.total, 2);
+  assert.equal(first.nextOffset, 1);
+  assert.deepEqual(first.items, [{ id: id(1), name: 'Library', projectId, path: ['Design', 'UI', 'Library'], url: url() }]);
+  const second = data(await f.reader.list({ ...options, offset: first.nextOffset }));
+  assert.equal(second.nextOffset, null);
+  assert.equal(second.items[0].url, url(5));
+  await assert.rejects(f.reader.list({ ...options, teamId: id(8) }), code('DOCUMENT_UNAVAILABLE'));
+});
+
 test('credential rotation, missing ETags, errors and the four-file LRU invalidate cached authorization',async()=>{
   const seen:{id:string;conditional:boolean}[]=[];let etag=true,fail=false;
   const f=await fixture(async(_input,init)=>{

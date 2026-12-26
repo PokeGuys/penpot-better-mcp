@@ -95,6 +95,27 @@ function shapeIds(page: PageData, sortedIds: Map<string, string[]>, requested?: 
   return ids;
 }
 
+type DirectoryEntry = { id: string; name: string; teamId: unknown; projectId: unknown };
+function activeEntries({ raw }: BackendResponse) {
+  const values = parseJson(raw);
+  if (!Array.isArray(values)) incompatible();
+  const entries: DirectoryEntry[] = [];
+  for (const entry of values) {
+    if (!object(entry) || typeof entry.id !== 'string' || !identifier.safeParse(entry.id).success ||
+        typeof entry.name !== 'string') incompatible();
+    if (!entry.deletedAt) entries.push({ id: entry.id, name: entry.name, teamId: entry.teamId, projectId: entry.projectId });
+  }
+  return entries;
+}
+
+// Validate membership and sort the full result, but build paths and URLs only for the requested page.
+function directoryPage<T extends DirectoryEntry>(entries: T[], offset: number, limit: number, project: (entry: T) => ObjectData) {
+  entries.sort((a, b) => a.id.localeCompare(b.id));
+  const end = offset + limit;
+  return { total: entries.length, offset, nextOffset: end < entries.length ? end : null,
+    items: entries.slice(offset, end).map(project) };
+}
+
 /** Every cache hit requires an authorized 304 for the same session and file. */
 export class BackendReader implements SavedDocumentReader {
   private readonly cache = new Map<string, BackendResponse>();
@@ -284,60 +305,45 @@ export class BackendReader implements SavedDocumentReader {
     if (!parsed.success || (parsed.data.projectId && !parsed.data.teamId)) {
       throw new GatewayError('INVALID_LIST', 'Supply teamId before projectId and check IDs and pagination.');
     }
-    const {teamId, projectId, offset, limit, query} = parsed.data;
+    const { teamId, projectId, offset, limit, query } = parsed.data;
     if (parsed.data.searchFiles) {
-      if (!teamId || projectId || !query) throw new GatewayError('INVALID_LIST','To search across a team, pass teamId and query without projectId.');
-      return this.bounded(()=>this.diagnostics.span('backendMs',()=>this.search(teamId,query,offset,limit)));
+      if (!teamId || projectId || !query)
+        throw new GatewayError('INVALID_LIST', 'To search across a team, pass teamId and query without projectId.');
+      return this.bounded(() => this.diagnostics.span('backendMs', () => this.search(teamId, query, offset, limit)));
     }
     const kind = projectId ? 'files' : teamId ? 'projects' : 'teams';
     const command = projectId ? 'get-project-files' : teamId ? 'get-projects' : 'get-teams';
-    const params: Record<string,string> = projectId ? {projectId} : teamId ? {teamId} : {};
-    // Match the Plugin management API's active resources. Project membership
-    // and file ownership come from Penpot. Never forward arbitrary fields or URLs.
-    return this.bounded(() => this.diagnostics.span('backendMs', () => this.request(command, params, ({ raw }) => {
-      const entries = parseJson(raw);
-      if (!Array.isArray(entries)) incompatible();
-      const items: {id:string; name:string; url?:string}[] = [];
-      for (const entry of entries) {
-        if (!object(entry) || typeof entry.id !== 'string' || !identifier.safeParse(entry.id).success || typeof entry.name !== 'string') incompatible();
-        if (entry.deletedAt) continue;
+    const params: Record<string, string> = projectId ? { projectId } : teamId ? { teamId } : {};
+    const filter = query?.toLowerCase();
+    return this.bounded(() => this.diagnostics.span('backendMs', async () => {
+      const entries = await this.request(command, params, activeEntries);
+      const matches = entries.filter(entry => {
         if ((teamId && entry.teamId !== teamId) || (projectId && entry.projectId !== projectId)) incompatible();
-        if (query && !entry.name.toLowerCase().includes(query.toLowerCase())) continue;
-        const item = {id: entry.id, name: entry.name};
-        if (projectId && teamId) {
-          items.push({...item, url: this.workspaceLink(teamId,item.id)});
-        } else items.push(item);
-      }
-      items.sort((a,b) => a.id.localeCompare(b.id));
-      return outputJson({source:'backend', kind, teamId, projectId, total:items.length, offset,
-        nextOffset:offset + limit < items.length ? offset + limit : null, items:items.slice(offset,offset + limit)});
-    })));
+        return !filter || entry.name.toLowerCase().includes(filter);
+      });
+      const page = directoryPage(matches, offset, limit, ({ id, name }) =>
+        projectId && teamId ? { id, name, url: this.workspaceLink(teamId, id) } : { id, name });
+      return outputJson({ source: 'backend', kind, teamId, projectId, ...page });
+    }));
   }
-  private workspaceLink(teamId:string,fileId:string) {
-    const url=new URL(this.config.baseUrl);
-    url.hash='/workspace?'+new URLSearchParams({'team-id':teamId,'file-id':fileId});
+  private workspaceLink(teamId: string, fileId: string) {
+    const url = new URL(this.config.baseUrl);
+    url.hash = '/workspace?' + new URLSearchParams({ 'team-id': teamId, 'file-id': fileId });
     return url.href;
   }
-  private async search(teamId:string,query:string,offset:number,limit:number) {
-    const entries=({raw}:BackendResponse)=>{
-      const values=parseJson(raw);
-      if (!Array.isArray(values)) incompatible();
-      return values.map(entry=>{
-        if (!object(entry) || typeof entry.name!=='string' || typeof entry.id!=='string' || !identifier.safeParse(entry.id).success) incompatible();
-        return {id:entry.id,name:entry.name,projectId:entry.projectId,teamId:entry.teamId,deleted:!!entry.deletedAt};
-      }).filter(entry=>!entry.deleted);
-    };
-    const team=(await this.request('get-teams',{},entries)).find(t=>t.id===teamId);
-    if (!team) throw new GatewayError('DOCUMENT_UNAVAILABLE','Choose an accessible team.');
-    const projects=await this.request('get-projects',{teamId},entries);
-    const names=new Map(projects.filter(p=>p.teamId===teamId).map(p=>[p.id,p.name]));
-    const files=await this.request('search-files',{teamId,searchTerm:query},entries);
-    const items=files.flatMap(({name,id,projectId})=>{
-      if (typeof projectId!=='string' || !names.has(projectId)) return [];
-      return [{id,name,projectId,path:[team.name,names.get(projectId),name],url:this.workspaceLink(teamId,id)}];
-    }).sort((a,b)=>a.id.localeCompare(b.id));
-    return outputJson({source:'backend',kind:'files',teamId,total:items.length,offset,
-      nextOffset:offset+limit<items.length?offset+limit:null,items:items.slice(offset,offset+limit)});
+  private async search(teamId: string, query: string, offset: number, limit: number) {
+    const teams = await this.request('get-teams', {}, activeEntries);
+    const team = teams.find(t => t.id === teamId);
+    if (!team) throw new GatewayError('DOCUMENT_UNAVAILABLE', 'Choose an accessible team.');
+    const projects = await this.request('get-projects', { teamId }, activeEntries);
+    const names = new Map(projects.filter(p => p.teamId === teamId).map(p => [p.id, p.name]));
+    const files = await this.request('search-files', { teamId, searchTerm: query }, activeEntries);
+    const matches = files.filter((f): f is DirectoryEntry & { projectId: string } =>
+      typeof f.projectId === 'string' && names.has(f.projectId));
+    const page = directoryPage(matches, offset, limit, ({ id, name, projectId }) => ({
+      id, name, projectId, path: [team.name, names.get(projectId), name], url: this.workspaceLink(teamId, id),
+    }));
+    return outputJson({ source: 'backend', kind: 'files', teamId, ...page });
   }
   async read(target: DocumentTarget, input: ReadOptions = {}): Promise<CallToolResult> {
     const parsed = readOptionsSchema.safeParse(input);
