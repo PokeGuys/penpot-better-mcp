@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DocumentWorker } from '../src/document-worker.js';
-import { parseDocument } from '../src/document.js';
+import { parseDocument, targetPage } from '../src/document.js';
 import { GatewayError, publicError } from '../src/errors.js';
 import type { DesignAdapter } from '../src/adapter.js';
 import { createHttpApp } from '../src/http.js';
@@ -84,6 +84,9 @@ test('normalizes accepted workspace URLs without forwarding arbitrary parameters
   assert.equal(target.fileId, file); assert.equal(target.pageId, page); assert(!target.url.includes('plugin'));
   const queryLink=parseDocument(`${base}/?screen=workspace&team-id=${team}&file-id=${file}`, base);
   assert.equal(queryLink.fileId,file);assert(queryLink.url.includes('/#/workspace?'));
+  assert.deepEqual(targetPage(queryLink, page), target);
+  assert.deepEqual(targetPage(targetPage(target, file), page), target);
+  assert.deepEqual(parseDocument(`${base}/#/workspace?page-id=${page}&file-id=${file}&team-id=${team}`, base), target);
   assert.equal(parseDocument(`${base}/#/workspace/${team}/${file}`, base).fileId, file);
 });
 test('rejects cross-site, share-link and conflicting file references before opening a browser', () => {

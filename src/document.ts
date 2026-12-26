@@ -16,8 +16,8 @@ export function targetPage(target: DocumentTarget, pageId: string): DocumentTarg
 export function parseDocument(input: string, baseUrl: string): DocumentTarget {
   let url: URL;
   try { url = new URL(input); } catch { throw new GatewayError('INVALID_URL', 'Expected an absolute Penpot file URL.'); }
-  if (url.origin !== new URL(baseUrl).origin || url.username || url.password) throw new GatewayError('SITE_NOT_ALLOWED', 'The URL must belong to the configured Penpot site.');
   const root = new URL(baseUrl);
+  if (url.origin !== root.origin || url.username || url.password) throw new GatewayError('SITE_NOT_ALLOWED', 'The URL must belong to the configured Penpot site.');
   if (url.pathname !== root.pathname && url.pathname + '/' !== root.pathname)
     throw new GatewayError('SITE_NOT_ALLOWED', 'Copy the workspace link from the configured Penpot site and subpath.');
   const [hashPath, hashQuery = '', extra] = url.hash.slice(1).split('?');
@@ -39,12 +39,12 @@ export function parseDocument(input: string, baseUrl: string): DocumentTarget {
   const teamId = params.get('team-id');
   const pageId = params.get('page-id') ?? undefined;
   if (!fileId || !uuid.test(fileId) || !teamId || !uuid.test(teamId) || (pageId !== undefined && !uuid.test(pageId))) throw new GatewayError('INVALID_DOCUMENT', 'Expected a workspace URL with valid team-id, file-id and optional page-id.');
-  const canonical = new URL(baseUrl);
-  const query = new URLSearchParams();
+  // targetPage also appends page-id last. The editor compares canonical URLs
+  // to decide whether a handle needs a page switch.
+  const query = new URLSearchParams({ 'team-id': teamId, 'file-id': fileId });
   if (pageId) query.set('page-id', pageId);
-  query.set('team-id', teamId); query.set('file-id', fileId);
   // Both tested releases use the hash router. Accept alternate link syntax,
   // but navigate using the deployed editor route rather than passing it on.
-  canonical.hash = '/workspace?' + query;
-  return { url: canonical.href, fileId, pageId };
+  root.hash = '/workspace?' + query;
+  return { url: root.href, fileId, pageId };
 }
