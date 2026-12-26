@@ -117,8 +117,11 @@ try {
     const label=penpot.createText('Design');label.fontSize='18';label.y=80;
     const swatch=penpot.createRectangle();swatch.y=400;
     const component=penpot.library.local.createComponent([swatch]);
+    const icon=penpot.createRectangle();icon.y=500;
+    const other=penpot.library.local.createComponent([icon]);
     const copy=component.instance();copy.x=240;copy.y=400;
-    return {board:row.id,text:label.id,source:component.mainInstance().id,main:component.mainInstance().children[0].id,copy:copy.children[0].id};
+    return {board:row.id,text:label.id,source:component.mainInstance().id,other:other.mainInstance().id,
+      main:component.mainInstance().children[0].id,copy:copy.children[0].id};
   `);
   const simple = [{ type: 'rename', id: forced.shapeIds[0], name: 'Live' }];
   assert.equal(data(await call(1, 'apply_changes', { url: link, operations: simple, dryRun: true })).reason, 'active_editor');
@@ -158,6 +161,8 @@ try {
     { type: 'set_flex_gap', id: '$col', rowGap: 12 },
     { ...create, tempId: '$top', parentId: '$col' },
     { ...create, tempId: '$bottom', parentId: '$col' },
+    { type: 'create_instance', tempId: '$other', name: 'Other', mainId: parts.other, x: 300, y: 900 },
+    { type: 'create_instance', tempId: '$again', name: 'Second swatch', mainId: parts.source, x: 400, y: 900 },
     { type: 'create_text', tempId: '$title', name: 'Title', x: 100, y: 620, text: 'Actions', fontSize: 28 },
   ];
   const result = await batch(nested, { expectedSnapshotId: applied.snapshotId });
@@ -165,6 +170,8 @@ try {
   const row = (await design.read()).objects;
   assert.equal(row[ids.$row].shapes?.length, 3);
   assert.equal(row[ids.$copy].shapeRef, parts.source);
+  assert.equal(row[ids.$other].shapeRef, parts.other);
+  assert.equal(row[ids.$again].shapeRef, parts.source);
   assert.equal(row[ids.$copy].name, 'Linked swatch');
   const columnGap = Math.round(row[ids.$label].x - row[ids.$icon].x - row[ids.$icon].width);
   const rowGap = Math.round(row[ids.$bottom].y - row[ids.$top].y - row[ids.$top].height);

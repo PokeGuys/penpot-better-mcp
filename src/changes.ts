@@ -210,7 +210,7 @@ export function directChanges(plan: Plan) {
 // User strings are data. Resolve and check all existing targets before the first setter.
 export function pluginCode(plan: Plan) {
   return `const patches=${JSON.stringify(plan.patches)};
-const shapes=new Map(), components=new Map(), ids={};
+const shapes=new Map(), components=new Map(), requiredMains=new Map(), ids={};
 function existing(id){
   if(!shapes.has(id)) shapes.set(id,penpotUtils.findShapeById(id));
   return shapes.get(id);
@@ -226,11 +226,22 @@ for(const p of patches){
     const board=existing(c.parentId);
     if(!board || board.blocked || typeof board.appendChild!=='function') return {conflict:true};
   }
-  if(c?.kind==='instance' && !components.has(c.componentId)){
-    const component=penpot.library.local.components.find(item=>item.id===c.componentId);
-    if(!component || component.mainInstance()?.id!==c.mainId) return {conflict:true};
-    components.set(c.componentId,component);
+  if(c?.kind==='instance'){
+    const main=requiredMains.get(c.componentId);
+    if(main && main!==c.mainId) return {conflict:true};
+    requiredMains.set(c.componentId,c.mainId);
   }
+}
+if(requiredMains.size){
+  for(const component of penpot.library.local.components){
+    const id=component.id;
+    if(!requiredMains.has(id)) continue;
+    if(component.mainInstance()?.id!==requiredMains.get(id)) return {conflict:true};
+    components.set(id,component);
+    requiredMains.delete(id);
+    if(!requiredMains.size) break;
+  }
+  if(requiredMains.size) return {conflict:true};
 }
 for(const p of patches){
   const c=p.create;
