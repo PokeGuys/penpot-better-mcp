@@ -2,7 +2,13 @@
 
 **English** · [繁體中文](browserless-reads.zh-TW.md) · [README](../README.md)
 
-Use `read_document` with an editor URL. The gateway requests saved JSON using the signed-in session. Listing and reading work without a document handle, Chromium or the official MCP sidecar. Live layout, selection, rendering, image export and Plugin JavaScript need the editor.
+Use `read_document` with an editor URL. The gateway requests saved JSON using the signed-in session. Listing and reading work without a document handle, Chromium or the official MCP sidecar. Live layout, selection, rendering and Plugin JavaScript need the editor.
+
+## Saved PNG fills
+
+`export_shape({url, shapeId, mode:"fill"})` is available to edit credentials only. It waits behind previous writes and reads the saved shape on the requested page. The file must belong to the linked team. The gateway takes the media ID exclusively from that shape's single PNG fill. It requests the original from the same site's authenticated asset endpoint, checks MIME type, dimensions, chunk lengths and checksums, then revalidates access and the file snapshot before returning the image.
+
+Use an optional `snapshotId` from `read_document` to reject stale targets. A conflicting `pageId`, multiple fills, redirects and responses exceeding the 4 MiB encoded limit are refused. The gateway reserves 1 KiB for metadata before base64 encoding. Use a live handle for rendered PNG or SVG and for other plugin-supported fills. An unresolved save blocks saved exports until review.
 
 ## Choose the smallest useful response
 

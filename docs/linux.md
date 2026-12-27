@@ -16,7 +16,7 @@ Prepare a Linux machine with Docker Engine and its Compose plugin, Bash, flock a
 
 ## Choosing an editing mode
 
-Check `./setup status` for the edit credential's batch mode. The default `auto` assumes every writer uses this gateway. Independent rectangle edits can bypass Chromium. Other edits use the plugin. Ask your agent to preview the batch with `dryRun` and use the reviewed version on submission.
+Check `./setup status` for the edit credential's batch mode. The default `auto` assumes every writer uses this gateway. Eligible layer edits, fixed boards and new simple Flex boards can bypass Chromium. Check the [routing limits](agent-guide.md#choose-one-route-for-the-batch). Ask your agent to preview the batch with `dryRun` and use the reviewed version on submission.
 
 When people or other services are also writing, tell the agent “Use Browser mode for this file” to avoid overwriting others with direct writes. To require the plugin for the whole installation, finish active work, run `./setup stop`, set `PENPOT_WRITE_MODE=browser` in the installation's `.env`, then run `./setup start` and `./setup status`. Set it back to `auto` to restore automatic routing. Run `./setup upgrade` first for an older installation.
 

@@ -2,7 +2,7 @@
 
 **English** · [繁體中文](performance.zh-TW.md) · [README](../README.md)
 
-The README chart and table compare two routes through Better MCP `b0a66c3` on a local Docker installation of Penpot and official MCP 2.20.0. The browser route uses the official Plugin API in managed Chromium. The direct route reads saved data or submits supported changes to Penpot. Both start signed in with services running. Timings exclude AI inference. We divide plugin time by direct time before rounding for display.
+The README chart and table compare two routes through Better MCP (reads on `c603677`, writes on `66a8cd0`) on a local Docker installation of Penpot and official MCP 2.20.0. The browser route uses the official Plugin API in managed Chromium. The direct route reads saved data or submits supported changes to Penpot. Both start signed in with services running. Timings exclude AI inference. We divide plugin time by direct time before rounding for display.
 
 ## Saved reads and live editor scans
 
@@ -10,12 +10,12 @@ On an isolated Penpot 2.20.0 instance, `npm run test:reads` compared 3,000 recta
 
 |  | Cold · ms | p50 · ms | p95 / max · ms |
 |---|---:|---:|---:|
-| `read_document` | 258.04 | 27.52 | 42.34 |
-| Plugin | 9,396.04 | 3,599.28 | 3,778.91 |
+| `read_document` | 265.04 | 23.49 | 30.05 |
+| Plugin | 9,126.80 | 3,311.70 | 3,537.01 |
 
-Looking up one rectangle on the same page took **4.59 ms** via `read_document` and **1,166.61 ms** via the Plugin at p50. The slowest of 12 warm lookups took 6.70 and 1,264.59 ms respectively. Both paths returned the same six fields. The [read benchmark](../test/browserless.ts) times all calls for a scan, including the result check. The explicit save flush between read trials falls outside the timer.
+Looking up one rectangle on the same page took **4.11 ms** via `read_document` and **1,060.34 ms** via the Plugin at p50. The slowest of 12 warm lookups took 8.05 and 1,197.12 ms respectively. Both paths returned the same six fields. The [read benchmark](../test/browserless.ts) times all calls for a scan, including the result check. The explicit save flush between read trials falls outside the timer.
 
-A deferred change followed by a saved read took 1,435.75 ms in one trial. The 2.20 Plugin includes a native save wait. Node RSS after the cold saved scan was 263.3 MiB, including test and serialization work. Chromium used no processes on that path. Browser processes after the cold Plugin scan summed to 1,952 MiB RSS. Summed RSS can count shared pages more than once. Results describe this workload and host load only.
+A deferred change followed by a saved read took 1,457.91 ms in one trial. The 2.20 Plugin includes a native save wait. Node RSS after the cold saved scan was 250.8 MiB, including test and serialization work. Chromium used no processes on that path. Browser processes after the cold Plugin scan summed to 1,904 MiB RSS. Summed RSS can count shared pages more than once. Results describe this workload and host load only.
 
 ## Repeated reads across gateway versions
 
@@ -37,12 +37,12 @@ The [write benchmark](../test/write/mcp.ts) compares `apply_changes` in its defa
 
 | Workload | Trials per route | Plugin p50 / max (ms) | Direct p50 / max (ms) | Speedup |
 |---|---:|---:|---:|---:|
-| Create 100, cold | 3 | 5,129.64 / 5,503.06 | 51.39 / 66.79 | 99.82× |
-| Create 1,000, cold | 3 | 17,515.09 / 17,629.55 | 298.72 / 308.95 | 58.63× |
-| Rename and recolor all 100 | 12 | 309.79 / 364.99 | 43.72 / 51.09 | 7.09× |
-| Recolor all 1,000 | 12 | 2,155.13 / 2,467.90 | 227.23 / 268.74 | 9.48× |
-| Rename one of 1,000 | 12 | 419.42 / 448.45 | 149.37 / 156.60 | 2.81× |
-| Eight clients, eight renames in a file of 100 | 12 | 641.84 / 676.18 | 232.96 / 245.18 | 2.76× |
+| Create 100, cold | 3 | 5,367.74 / 6,501.68 | 46.19 / 53.92 | 116.21× |
+| Create 1,000, cold | 3 | 17,532.00 / 17,957.00 | 348.54 / 371.08 | 50.30× |
+| Rename and recolor all 100 | 12 | 312.51 / 332.76 | 41.91 / 44.27 | 7.46× |
+| Recolor all 1,000 | 12 | 2,118.95 / 2,496.60 | 231.13 / 272.05 | 9.17× |
+| Rename one of 1,000 | 12 | 432.63 / 484.08 | 154.31 / 162.99 | 2.80× |
+| Eight clients, eight renames in a file of 100 | 12 | 645.58 / 717.95 | 224.03 / 240.92 | 2.88× |
 
 - Cold trials use fresh files. The plugin opens a new Chromium editor and creates the entire batch in one script. Warm trials reuse the last file pair and keep the editor open. The benchmark alternates which route goes first.
 - Each batch uses one call per route. Changing both name and fill on 100 rectangles uses 200 operations. Changing 1,000 fills reaches the 1,000-operation limit. Even one rename requires the direct tool to load and verify the file, which reduces the gain on sparse edits.
@@ -50,15 +50,50 @@ The [write benchmark](../test/write/mcp.ts) compares `apply_changes` in its defa
 
 The write run used Linux, a Ryzen 9 7945HX and Node 22.23.3. All samples are included. We use nearest-rank percentiles, so p95 equals the maximum at these sample sizes. See the earlier [Phase 1 study](write-research.md) for memory, layout and component checks. Its timings exclude HTTP MCP and the recovery journal.
 
+## Hybrid routing and correctness
+
+This run compares Browser on gateway `44f6520` against the added direct routes using the same HTTP MCP tools. We measured properties and original image retrieval on `f92c65a` and boards on `7c1a18d`. The gateways shared an isolated Penpot 2.20.0 site. Writes alternated between equivalent files. Timings include queueing, preflight, journaling, save confirmation and readback. Only cold Browser runs include editor startup. Independent checks, reopening and image comparison are outside the timer. All samples are included, in milliseconds.
+
+| Task | Trials per route | Previous Browser p50 / max | Browserless p50 / max | Speedup |
+|---|---:|---:|---:|---:|
+| Rename one board | 12 | 100.36 / 155.63 | 41.64 / 64.96 | 2.41× |
+| Rename 11 text layers | 12 | 3,563.27 / 3,614.48 | 40.53 / 42.00 | 87.92× |
+| Recolor 10 Flex children | 12 | 503.67 / 587.47 | 42.50 / 48.36 | 11.85× |
+| Recolor 100 layers on a fixed board | 12 | 3,657.73 / 3,820.23 | 49.97 / 55.81 | 73.20× |
+| Rename 100 layers on a fixed board | 12 | 3,606.43 / 3,720.19 | 46.40 / 57.92 | 77.72× |
+| Recolor three boards | 12 | 211.23 / 305.07 | 40.04 / 44.15 | 5.28× |
+| Rename and recolor a root ellipse and path | 12 | 209.91 / 217.22 | 39.21 / 47.04 | 5.35× |
+| Mixed edits across 126 layers | 12 | 7,701.68 / 8,139.29 | 51.49 / 58.58 | 149.58× |
+| Fixed board and 100 rectangles, cold | 3 | 5,309.64 / 5,580.58 | 55.12 / 63.45 | 96.33× |
+| Append 10 to the same board | 12 | 276.00 / 432.30 | 48.73 / 54.22 | 5.66× |
+| Row, column and 32 rectangles, cold | 3 | 7,467.62 / 7,510.35 | 33.15 / 40.42 | 225.27× |
+| Retrieve original PNG fill, warm | 20 | 422.22 / 424.90 | 8.37 / 11.82 | 50.44× |
+
+The plugin now looks up targets via `currentPage.getShapeById` when available. We reran the warm comparison on equivalent fresh files, with 12 trials per route. Use this newer Browser baseline for collaboration. Renaming one board showed no clear improvement.
+
+| Warm task | Updated Browser p50 / max | Browserless p50 / max | Speedup |
+|---|---:|---:|---:|
+| Rename one board | 100.93 / 148.65 | 42.20 / 52.91 | 2.39× |
+| Rename 11 text layers | 3,100.21 / 3,111.34 | 40.75 / 42.82 | 76.08× |
+| Recolor 10 Flex children | 134.38 / 221.10 | 40.90 / 42.50 | 3.29× |
+| Recolor 100 layers on a fixed board | 254.20 / 297.88 | 49.31 / 53.94 | 5.16× |
+| Rename 100 layers on a fixed board | 216.56 / 228.55 | 47.17 / 56.98 | 4.59× |
+| Mixed edits across 126 layers | 3,333.96 / 3,342.56 | 51.05 / 57.59 | 65.31× |
+
+- Each property run covered 96 batches and 5,640 operations per route. Only requested fields could change. The mixed batch included 126 renames and 115 fill replacements. Text edits here changed layer names only.
+- The [board regression](../test/write/boards.ts) maps UUIDs and compares complete objects, paint order, plugin child order, native reflow after a gap change and PNGs after reopening. The direct Flex route uses single-precision [bounds projection](https://github.com/penpot/penpot/blob/2.20.0/render-wasm/src/math.rs#L165-L197) and [anchor advancement](https://github.com/penpot/penpot/blob/2.20.0/render-wasm/src/shapes/modifiers/flex_layout.rs#L607-L685). A distant column once differed by 0.001953125 px at its last child despite identical PNGs. Its coordinates now match exactly. The 96 × 580 test board exports at 96 × 581 on both routes.
+- All 85 PNG pairs across both property runs, fixed boards, fractional coordinates, new Flex layouts and reflow tests matched byte for byte. Separately, the same 512 × 256 PNG fill (1,439 bytes) took 4,532.24 ms including editor startup vs. 19.07 ms directly in a single cold trial. All 42 responses including warm trials matched the original. Warm p95 was 424.72 and 10.51 ms respectively.
+- These synthetic measurements on an isolated host include just three cold board batches per workload. Other designs, sites and versions may perform differently. Undo parity was not tested. Run [`npm run test:changes`](testing.md) to check current routing and results.
+
 ## One object in a multi-page file
 
 A separate comparison used the same target object and verified its fields. Full reads return a projected shape. Subtree reads return the raw object map. A second page contained a board with 40 text objects. Bytes measure the decoded backend body before projection, excluding headers and transport compression.
 
 | Query | Cold ms | Cold bytes | Warm p50 / p95 ms | Warm bytes |
 |---|---:|---:|---:|---:|
-| `get-file` + projection | 225.92 | 3,382,869 | 4.76 / 6.34 | 0 |
-| `get-page` subtree | 59.45 | 975 | 50.74 / 56.04 | 975 |
-| `get-page` second page | 19.22 | 83,166 | 19.33 / 23.24 | 83,166 |
+| `get-file` + projection | 231.86 | 3,382,869 | 3.92 / 4.74 | 0 |
+| `get-page` subtree | 54.76 | 975 | 52.21 / 57.76 | 975 |
+| `get-page` second page | 18.49 | 83,166 | 17.96 / 19.65 | 83,166 |
 
 Statistics required 306 bytes. The empty design token response had no body. Subtrees saved substantial cold transfer. A revalidated `get-file` lookup still contacts Penpot, but a 304 has no response body and allows the gateway to reuse the index. Use [snapshot reads](browserless-reads.md) for pagination and changes that depend on a version. Network latency, server load and file structure can change the comparison.
 

@@ -53,11 +53,26 @@ Every creation needs `tempId`, `name`, `x` and `y`. Temporary IDs start with a d
 
 ### Choose one route for the batch
 
-- `auto` is the default. **Use it only when all writers use this gateway.** Independent root rectangles can be created, renamed and recolored directly on tested file format 67 when no managed editor is active for the file. If any operation needs the plugin the entire batch uses Browser mode. Format is a document field. Runtime testing used Penpot 2.20.0.
+- `auto` is the default. **Use it only when all writers use this gateway.** Direct writes require file format 67, a compatible policy and no managed editor open for that file. Runtime testing used Penpot 2.20.0. A single operation that needs the plugin sends the whole valid batch to Browser mode.
 - `browser` forces the official plugin for live collaboration. Administrators can require it with `PENPOT_WRITE_MODE=browser`. Check other editors' changes. A snapshot cannot lock out external writers.
 - `browserless` requires direct submission. Ineligible batches return `BROWSER_REQUIRED` before dispatch. Editor Undo parity is not guaranteed.
 
+Check `route` and `reason` in the preview. These are the supported direct operations.
+
+| Preview reason | Eligible work |
+|---|---|
+| `independent_rectangles` | Create, rename or recolor independent root rectangles |
+| `layer_properties` | Rename a top-level board, rectangle, ellipse, path or text layer. Replace a single solid fill on these shapes except text. Layers may be at the root or directly on an ordinary top-level board, including Flex |
+| `fixed_boards` | Create fixed top-level boards and place rectangles on new or existing fixed boards using canvas coordinates. The gateway checks constraints, bounds and paint order |
+| `new_flex_boards` | Create a row or column with fixed rectangles in one batch. Reference the new board by `tempId` for `set_flex_gap`. The layout uses start alignment, no wrapping and zero padding. All children must fit |
+
+Adding children to existing Flex boards, changing existing gaps, editing text content, creating text and working with components need the plugin. Rotation, masks, token bindings, referenced paints or ambiguous geometry can also require it. For a new Flex board and its rectangles, the absolute starting coordinate plus size must fit within 4,096 px on each axis. This includes the supplied rectangle position before Flex moves it. Use `dryRun` to check the actual batch.
+
 Invalid targets reject the whole batch in preflight. `INVALID_CHANGE` includes a zero-based `details.operationIndex`. Direct batches submit one backend request. Browser batches run one script. **Execution failures can leave partial edits.** The gateway never switches routes or replays after dispatch. Inspect saved state and follow recovery instructions for unknown outcomes. Supply a fresh `queueId` to inspect or cancel a waiting batch with `queued_edit({url,queueId})`.
+
+## Original PNG fills
+
+With an edit credential, call `export_shape({url, shapeId, mode:"fill", pageId, snapshotId})` for one saved PNG fill. Use a shape UUID. Both `pageId` and `snapshotId` are optional. This returns the original file bytes, without rendering or resizing. Check `_meta.snapshotId` and repeat the saved read if the version changes. See [limits](browserless-reads.md#saved-png-fills). For a live fill use `{documentHandle, shapeId, mode:"fill"}` instead.
 
 ## Plugin scripts and exports
 

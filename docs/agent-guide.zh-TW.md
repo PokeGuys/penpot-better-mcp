@@ -53,11 +53,26 @@
 
 ### 選擇整批的執行方式
 
-- `auto` 為預設。**只有本 Gateway 的 Agent 寫入時使用**。測過的文件格式 67 上，無受管編輯器開啟時，根層獨立矩形的建立、改名及純色填滿可直接寫入。任一操作需要官方外掛，就整批走 Browser。格式編號是 Penpot 文件欄位，實際驗收站點為 2.20.0。
+- `auto` 為預設。**只有本 Gateway 的 Agent 寫入時使用**。直接寫入需要文件格式 67、政策允許且該檔案未開啟受管編輯器。驗收環境為 Penpot 2.20.0。只要有一項需要外掛，整批有效操作就會走 Browser。
 - `browser` 固定使用官方外掛，適合有真人或其他服務同時編輯時。管理者可用 `PENPOT_WRITE_MODE=browser` 強制所有批次走外掛。代理仍須核對他人修改，快照無法阻止外部競寫。
 - `browserless` 只接受直接寫入。若需要外掛，在提交前回傳 `BROWSER_REQUIRED`。此模式不提供編輯器的 Undo 保證。
 
+從預覽的 `route` 和 `reason` 確認實際路徑。下表列出能直接寫入的範圍。
+
+| 預覽原因 | 可直接執行的操作 |
+|---|---|
+| `independent_rectangles` | 建立、改名或替根層獨立矩形換色 |
+| `layer_properties` | 修改頂層畫板、矩形、橢圓、路徑或文字圖層的名稱。除文字外，可將單一純色換成另一個純色。圖層可在根層或一般頂層畫板內一層，含 Flex |
+| `fixed_boards` | 建立固定頂層畫板，或用畫布座標在新建或既有固定畫板加入矩形。會核對約束、邊界與繪製順序 |
+| `new_flex_boards` | 同批建立橫排或直排與固定尺寸矩形。可用新畫板的 `tempId` 設定 `set_flex_gap`。從起點排列、無換行、零內距，子層須完整放入畫板 |
+
+往既有 Flex 新增子層、改既有間距、修改文字內容、建立文字或操作元件都需要外掛。旋轉、遮罩、token 綁定、引用色彩或難以預測的幾何也可能需要外掛。新建 Flex 畫板與其矩形的每一軸，起點絕對值加尺寸須在 4,096 px 內，包含矩形移入 Flex 前的指定位置。以 `dryRun` 的結果為準。
+
 預檢遇到無效目標會拒絕整批，`INVALID_CHANGE` 的 `details.operationIndex` 從 0 開始。直接寫入使用一次後端請求，外掛使用一次腳本。**執行期間失敗仍可能部分生效**。派送後不會自動改走另一條路或重送。若結果不明，先讀取已儲存狀態，依復原指引處理。若有 `queueId`，可用 `queued_edit({url,queueId})` 查看或取消尚未派送的批次。
+
+## PNG 原始填圖
+
+有編輯權限的連線可呼叫 `export_shape({url, shapeId, mode:"fill", pageId, snapshotId})`，取得已儲存的單一 PNG 填圖。請傳入圖層 UUID。`pageId` 和 `snapshotId` 可省略。工具直接回傳原檔，不渲染或縮放。核對 `_meta.snapshotId`，版本變動時重新讀取。詳見[讀取限制](browserless-reads.zh-TW.md#已儲存的-png-填圖)。需要即時填圖時改傳 `{documentHandle, shapeId, mode:"fill"}`。
 
 ## 外掛腳本與匯出
 

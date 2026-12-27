@@ -9,9 +9,9 @@ flowchart LR
   A[Local operator] -->|Unix socket| G
   G --> Q[One FIFO per file]
   G -->|Discovery| D[BackendReader]
-  Q -->|Saved state| D
+  Q -->|Saved state and PNG fills| D
   Q -->|apply_changes| T[Batch validation]
-  T -->|Independent rectangles| D
+  T -->|Eligible direct edits| D
   T -->|Browser| W
   Q --> J[Local recovery journal]
   Q --> W[Bounded browser pool]
@@ -32,7 +32,7 @@ flowchart LR
 
 ## Batch routing
 
-`apply_changes` drains pending changes inside the file queue, refreshes permissions and file data, then picks one route. Direct submission requires independent root rectangles, tested file format 67, no active editor for the file and a policy that permits it. A single `update-file` must acknowledge the correct session, file and revision. The plugin route rechecks the snapshot after acquiring and preparing the browser. Both routes journal intent before dispatch and verify saved fields before clearing it. See [batch edits](agent-guide.md#batch-edits).
+`apply_changes` drains pending changes inside the file queue, refreshes permissions and file data, then picks one route. Direct submission requires eligible layer properties, independent rectangles, fixed boards or a new single-line Flex layout on file format 67, with no managed editor for the file and a policy that permits it. The planner checks parent links and predicts bounds before creating objects. Direct readback also checks all fields of the changed objects and affected parents, including stored paint order. A single `update-file` must acknowledge the correct session, file and revision. The plugin route rechecks the snapshot after acquiring and preparing the browser. Both routes journal intent before dispatch and verify saved fields before clearing it. See [batch edits](agent-guide.md#batch-edits).
 
 ## Scheduling and resources
 
@@ -62,6 +62,7 @@ Instrumented calls emit JSON lines to stderr. Standard output belongs to MCP in 
 |---|---|
 | `requestId`, `workerId` | Random IDs for correlating operations |
 | `operation`, `outcome`, `errorCode` | Operation, result, and safe error category without raw exceptions |
+| `route`, `reason`, `dryRun`, `verified` | Batch route, selection reason and preview flag. `verified` appears only when post-write readback was attempted |
 | `queueMs`, `queuedAhead` | Same-file queue wait and pending work on arrival |
 | `workerWaitMs` | Waiting for browser capacity or reclamation |
 | `activationMs` | Initialization/page switching, excluding nested upstream, save, and cleanup time |

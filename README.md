@@ -8,27 +8,39 @@ Give your AI client a Penpot editor link to inspect pages, edit designs in batch
 
 ## How much time does it save?
 
-With the file already open, the official plugin took **3.60 s** to rescan the names, positions and sizes of 3,000 rectangles. Better MCP read the same data directly in **27.52 ms**. Recoloring and saving 1,000 rectangles went from **2.16 s to 227.23 ms**.
+With the file already open, the official plugin took **3.31 s** to rescan the names, positions and sizes of 3,000 rectangles. Better MCP read the same data directly in **23.49 ms**. Recoloring and saving 1,000 rectangles went from **2.12 s to 231.13 ms**.
 
-![Speedup over the official plugin for five tasks. Direct reads were 130.8× as fast for a rescan of 3,000 rectangles and 254.2× as fast for one lookup. Recoloring 1,000 rectangles had a 9.5× speedup. Full timings follow.](docs/assets/speedup.svg)
+![Speedup over the official plugin for five tasks. Direct reads were 141.0× as fast for a rescan of 3,000 rectangles and 258.0× as fast for one lookup. Recoloring 1,000 rectangles had a 9.2× speedup. Full timings follow.](docs/assets/speedup.svg)
 
 | Task | Official plugin in Chromium | Direct via Better MCP | Speedup |
 |---|---:|---:|---:|
-| First scan of 3,000 rectangles | 9.40 s | 258.04 ms | **36.4×** |
-| Rescan the same 3,000 rectangles | 3.60 s | 27.52 ms | **130.8×** |
-| Look up one rectangle on that page (warm) | 1.17 s | 4.59 ms | **254.2×** |
-| Create 100 rectangles from a cold start | 5.13 s | 51.39 ms | **99.8×** |
-| Create 1,000 rectangles from a cold start | 17.52 s | 298.72 ms | **58.6×** |
-| Rename and recolor 100 rectangles | 309.79 ms | 43.72 ms | **7.1×** |
-| Recolor 1,000 rectangles | 2.16 s | 227.23 ms | **9.5×** |
-| Rename one rectangle out of 1,000 | 419.42 ms | 149.37 ms | **2.8×** |
-| Eight clients each rename a layer in one file (total) | 641.84 ms | 232.96 ms | **2.8×** |
+| First scan of 3,000 rectangles | 9.13 s | 265.04 ms | **34.4×** |
+| Rescan the same 3,000 rectangles | 3.31 s | 23.49 ms | **141.0×** |
+| Look up one rectangle on that page (warm) | 1.06 s | 4.11 ms | **258.0×** |
+| Create 100 rectangles from a cold start | 5.37 s | 46.19 ms | **116.2×** |
+| Create 1,000 rectangles from a cold start | 17.53 s | 348.54 ms | **50.3×** |
+| Rename and recolor 100 rectangles | 312.51 ms | 41.91 ms | **7.5×** |
+| Recolor 1,000 rectangles | 2.12 s | 231.13 ms | **9.2×** |
+| Rename one rectangle out of 1,000 | 432.63 ms | 154.31 ms | **2.8×** |
+| Eight clients each rename a layer in one file (total) | 645.58 ms | 224.03 ms | **2.9×** |
 
 We tested both routes through the same gateway on local Penpot and official MCP 2.20.0. Each route had one cold scan, three cold creations per size and 12 trials for each remaining task. Repeated trials show the median. Only the plugin starts Chromium on cold runs. Writes include save confirmation. [Method, slowest times and reproduction steps](docs/performance.md)
 
 **Direct reads return saved data.** Each request revalidates access with Penpot and can reuse the index when the file is unchanged. A [separate comparison of Better MCP versions](docs/performance.md#repeated-reads-across-gateway-versions) measured direct reads on both versions. Median time to rescan 3,000 rectangles fell from 51.08 ms to 13.16 ms (3.88×).
 
-These write timings apply to independent root-level rectangles edited by agents on one gateway. Auto Layout, typography, components and image exports still use the official plugin. Choose Browser mode when people or other services edit the same file.
+### Boards and layers in hybrid mode
+
+The write timings above cover independent root rectangles. The table below compares the previous gateway (`44f6520`) running the same tasks via the official plugin with the new direct routes. Values are median milliseconds per batch. Cold trials include opening the file.
+
+| Task | Trials per route | Previous Browser | Browserless |
+|---|---:|---:|---:|
+| Recolor 100 layers on a fixed board | 12 | 3,657.73 | **49.97** |
+| Retrieve one original PNG fill, warm | 20 | 422.22 | **8.37** |
+| Create a fixed board and 100 rectangles, cold | 3 | 5,309.64 | **55.12** |
+| Append 10 rectangles to an existing fixed board | 12 | 276.00 | **48.73** |
+| Create a row, a column and 32 rectangles, cold | 3 | 7,467.62 | **33.15** |
+
+Browser mode also gained faster lookups. A separate run recoloring 100 layers took 254.20 ms in the updated Browser mode and 49.31 ms directly. Existing Flex reflow, text content, component propagation and rendering still use the plugin. Choose Browser for live collaboration. [Full timings and correctness checks](docs/performance.md#hybrid-routing-and-correctness)
 
 ## First run on Linux
 
@@ -66,12 +78,12 @@ See the [Linux guide](docs/linux.md) for SSH, other clients, upgrades, rollback,
 | `open_document`, `inspect_document`, `open_page` | Open a managed editor, inspect capabilities and select a page |
 | `high_level_overview`, `penpot_api_info` | Look up official Plugin API usage |
 | `execute_code`, `queued_edit` | Run trusted Plugin JavaScript or inspect and cancel waiting work |
-| `export_shape` | Export PNG, SVG or an original PNG image fill through the plugin |
+| `export_shape` | Fetch a saved PNG fill by URL, or use a live handle for rendered PNG, SVG and fill export |
 | `flush_document`, `close_document` | Confirm saving and release unused handles |
 
 [Official Penpot MCP](https://help.penpot.app/mcp/) handles session dispatch, the Plugin API, file management, native saving and rollback notices. This gateway handles URL routing, browser lifecycle, scheduling and recovery. Saved reads use Penpot's backend even if the official sidecar is offline.
 
-**For agent-only editing**, paste the link and ask “Preview changing these 100 rectangles to blue.” The [batch tool](docs/agent-guide.md#batch-edits) validates the whole request. Independent rectangles can go directly to Penpot. Typography, Auto Layout and components use the official plugin. You can close your own browser.
+**For agent-only editing**, paste the link and ask “Preview changing these 100 rectangles to blue.” The [batch tool](docs/agent-guide.md#batch-edits) validates the whole request. Eligible layer properties, fixed boards and new simple Flex boards can go directly to Penpot. Text content, existing layout changes and component updates use the official plugin. You can close your own browser.
 
 **For real-time collaboration**, tell your agent “Use Browser mode on this shared file” or set `PENPOT_WRITE_MODE=browser` for the installation. The default `auto` mode assumes all writers use one gateway. Other people or services could have their changes overwritten.
 

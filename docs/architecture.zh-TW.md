@@ -9,9 +9,9 @@ flowchart LR
   A[Local operator] -->|Unix socket| G
   G --> Q[One FIFO per file]
   G -->|Discovery| D[BackendReader]
-  Q -->|Saved state| D
+  Q -->|Saved state and PNG fills| D
   Q -->|apply_changes| T[Batch validation]
-  T -->|Independent rectangles| D
+  T -->|Eligible direct edits| D
   T -->|Browser| W
   Q --> J[Local recovery journal]
   Q --> W[Bounded browser pool]
@@ -32,7 +32,7 @@ flowchart LR
 
 ## 批次派送
 
-`apply_changes` 在同一檔案的佇列中排空前一筆修改，重新讀取權限與文件，再選取整批路徑。只有獨立的根層矩形、已驗證的文件格式 67、無活躍編輯器且政策允許時，才直接送出一次 `update-file`。後端確認必須符合本次 session、檔案和版本。外掛路徑取得瀏覽器名額後再驗一次快照。兩者都在派送前寫入復原紀錄，讀回目標欄位確認後才清除。詳見[批次修改](agent-guide.zh-TW.md#批次修改)。
+`apply_changes` 在同一檔案的佇列中排空前一筆修改，重新讀取權限與文件，再選取整批路徑。文件格式 67、無受管編輯器且政策允許時，符合條件的圖層屬性、獨立矩形、固定畫板及新建單行 Flex 版面可直接送出一次 `update-file`。建立物件前檢查父層關係並計算邊界，讀回時核對修改物件及相關父層的完整欄位與繪製順序。後端確認必須符合本次 session、檔案和版本。外掛路徑取得瀏覽器名額後再驗一次快照。兩者都在派送前寫入復原紀錄，讀回目標欄位確認後才清除。詳見[批次修改](agent-guide.zh-TW.md#批次修改)。
 
 ## 排程與資源
 
@@ -62,6 +62,7 @@ flowchart LR
 |---|---|
 | `requestId`, `workerId` | 隨機關聯 ID，不是文件 ID |
 | `operation`, `outcome`, `errorCode` | 操作、結果與安全錯誤類別，不記錄原始例外 |
+| `route`, `reason`, `dryRun`, `verified` | 批次選路及原因、是否預覽。僅在進入寫入後讀回步驟時提供 `verified` |
 | `queueMs`, `queuedAhead` | 同檔佇列等待時間與抵達時待完成數量 |
 | `workerWaitMs` | 等待瀏覽器容量或回收 |
 | `activationMs` | 初始化／切頁，扣除其內部上游、儲存與清理時間 |

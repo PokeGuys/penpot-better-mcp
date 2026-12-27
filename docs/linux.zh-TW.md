@@ -16,7 +16,7 @@
 
 ## 選擇編輯方式
 
-用 `./setup status` 查看編輯連線的批次模式。預設 `auto` 適合所有 Agent 都連到同一個服務的情況。直接修改基本矩形不需瀏覽器，其他操作會用官方外掛。讓 AI 先以 `dryRun` 預覽，再依確認的文件版本送出。
+用 `./setup status` 查看編輯連線的批次模式。預設 `auto` 適合所有 Agent 都連到同一個服務的情況。符合條件的圖層修改、固定畫板和新建簡易 Flex 畫板可免開瀏覽器，詳見[選路限制](agent-guide.zh-TW.md#選擇整批的執行方式)。讓 AI 先以 `dryRun` 預覽，再依確認的文件版本送出。
 
 真人或其他服務同時寫入時，請告訴 Agent「這份文件使用 Browser 模式」，避免直接寫入覆蓋對方的修改。若要整台服務固定使用外掛，先等所有工作結束，執行 `./setup stop`，在安裝目錄的 `.env` 設定 `PENPOT_WRITE_MODE=browser`，再執行 `./setup start` 和 `./setup status`。要恢復自動選擇時改回 `auto`。更換舊版安裝時請先執行 `./setup upgrade`。
 

@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="760" height="320" viewBox="0 0 760 320"
      role="img" aria-labelledby="title desc" xml:lang="zh-TW" font-family="system-ui, sans-serif">
   <title id="title">相較官方外掛的加速倍數</title>
-  <desc id="desc">從 3,000 個矩形中查一個（暖讀） 254.2× · 重讀同頁 3,000 個矩形 130.8× · 首次建立 1,000 個矩形 58.6× · 1,000 個矩形整批換色 9.5× · 8 個客戶端同檔各改一個名稱（總耗時） 2.8×</desc>
+  <desc id="desc">從 3,000 個矩形中查一個（暖讀） 258.0× · 重讀同頁 3,000 個矩形 141.0× · 首次建立 1,000 個矩形 50.3× · 1,000 個矩形整批換色 9.2× · 8 個客戶端同檔各改一個名稱（總耗時） 2.9×</desc>
   <style>
     .panel { fill: #f8fafc; stroke: #dce4e9 }
     .label { fill: #172b36 }
@@ -36,17 +36,17 @@
     <text x="24" y="260">8 個客戶端同檔改名</text>
   </g>
   <g class="bars" transform="translate(272 0) scale(1.2 1)">
-    <rect y="65" width="254.2" height="23" rx="2.5" ry="3"/>
-    <rect y="109" width="130.8" height="23" rx="2.5" ry="3"/>
-    <rect y="153" width="58.6" height="23" rx="2.5" ry="3"/>
-    <rect y="197" width="9.5" height="23" rx="2.5" ry="3"/>
-    <rect y="241" width="2.8" height="23" rx="2.5" ry="3"/>
+    <rect y="65" width="258.0" height="23" rx="2.5" ry="3"/>
+    <rect y="109" width="141.0" height="23" rx="2.5" ry="3"/>
+    <rect y="153" width="50.3" height="23" rx="2.5" ry="3"/>
+    <rect y="197" width="9.2" height="23" rx="2.5" ry="3"/>
+    <rect y="241" width="2.9" height="23" rx="2.5" ry="3"/>
   </g>
   <g class="value" font-size="22" font-weight="700" text-anchor="end">
-    <text x="736" y="84">254.2×</text>
-    <text x="736" y="128">130.8×</text>
-    <text x="736" y="172">58.6×</text>
-    <text x="736" y="216">9.5×</text>
-    <text x="736" y="260">2.8×</text>
+    <text x="736" y="84">258.0×</text>
+    <text x="736" y="128">141.0×</text>
+    <text x="736" y="172">50.3×</text>
+    <text x="736" y="216">9.2×</text>
+    <text x="736" y="260">2.9×</text>
   </g>
 </svg>

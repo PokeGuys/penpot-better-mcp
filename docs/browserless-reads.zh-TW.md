@@ -2,7 +2,13 @@
 
 [English](browserless-reads.md) · **繁體中文** · [首頁](../README.zh-TW.md)
 
-直接把編輯器連結交給 `read_document`。Gateway 使用已登入的帳號向 Penpot 取得已儲存的 JSON。搜尋和讀取都不必開檔、啟動 Chromium 或官方 MCP。即時排版、選取狀態、渲染、匯出圖片與執行 Plugin JavaScript 需要編輯器。
+直接把編輯器連結交給 `read_document`。Gateway 使用已登入的帳號向 Penpot 取得已儲存的 JSON。搜尋和讀取都不必開檔、啟動 Chromium 或官方 MCP。即時排版、選取狀態、渲染與執行 Plugin JavaScript 需要編輯器。
+
+## 已儲存的 PNG 填圖
+
+`export_shape({url, shapeId, mode:"fill"})` 只開放給編輯連線。工具等待同檔前序寫入完成，確認檔案屬於連結指定的團隊，讀取指定頁面內的圖層。媒體 ID 只取自該圖層唯一的 PNG 填圖。Gateway 向同一站點的資產端點以登入狀態取得原檔，確認 MIME、尺寸、區塊長度及校驗碼，回傳前再次核對權限與檔案快照。
+
+可傳入 `read_document` 的 `snapshotId` 避免取得過期版本。若 `pageId` 衝突、填圖有多層、需要重新導向或編碼後超過 4 MiB，會拒絕回傳。上限包含為中繼資料預留的 1 KiB。渲染 PNG、SVG 或讀取外掛支援的其他填圖請使用即時 handle。儲存結果待確認時，須先完成復原審查。
 
 ## 如何選擇讀取方式
 
