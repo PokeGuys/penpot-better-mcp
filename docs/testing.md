@@ -35,7 +35,7 @@ npm run test:reads
 | `npm run test:faults` | Browser loss, timeouts, startup, shutdown under load, recovery reads and retry. Use only the local fixture |
 | `npm run test:reads` | Team and project discovery, conditional reads, matching 3,000-shape scans, second page, selective results and write visibility |
 | `npm run test:research` | [Disposable team study](write-research.md) of team search, permission revocation, text updates, stale revisions, collaboration and snapshot restore. Restricted to the local fixture |
-| `npm run test:changes` | Isolated HTTP MCP test with disk recovery, eight editors and a reader, stale plans, 1,000 rectangles, a two-target edit, forced plugin routing, both Flex axes, text and local instances. `apply-changes.json` records a single run |
+| `npm run test:changes` | Isolated HTTP MCP test with disk recovery, eight editors and a reader, stale plans, 1,000 rectangles, a two-target edit, forced plugin routing, text and local instances. Compares original PNG bytes, fixed boards, both Flex axes and native reflow with the plugin, including cold reopen and paint order. `apply-changes.json` records a single run |
 | `npm run bench:changes` | [HTTP MCP write timings](performance.md) for `apply_changes` and official Plugin scripts, including eight clients sharing a credential. Uses a disposable local team and writes `test-results/mcp-writes.json` |
 | `npm run test:write-agents` | Browserless FIFO, stale plans, cross-file overlap and lost acknowledgement |
 | `npm run bench:write`, `npm run bench:write-agents` | [Matched write measurements](write-research.md) for single and bulk rectangle edits and bursts from eight simulated agents. Run sequentially and allow several minutes |
@@ -46,7 +46,7 @@ npm run test:reads
 ## Release checks
 
 - `npm run test:official` needs network access. It checks six MCP files for equality between [2.20.0](https://github.com/penpot/penpot/releases/tag/2.20.0) and [2.20.1-RC2](https://github.com/penpot/penpot/releases/tag/2.20.1-RC2) and checks that four read commands exist. It cannot establish runtime compatibility.
-- Run `npm run test:legacy` for the 2.18.6 stack. Run `node --import tsx test/compatibility.ts --subpath` to exercise 2.20.0 under `/penpot/`. Each creates a temporary Compose project on 19002, 14421 and 14422, signs in, reads, edits, confirms saving, reopens, exports PNG and removes only its own test volumes.
+- Run `npm run test:legacy` for the 2.18.6 stack. Run `node --import tsx test/compatibility.ts --subpath` to exercise 2.20.0 under `/penpot/`. Each creates a temporary Compose project on 19002, 14421 and 14422, signs in, reads, edits, confirms saving, reopens, exports PNG and checks an explicit Browser batch before removing its own test volumes. The subpath suite also compares the saved original fill against the uploaded PNG.
 - For `npm run test:candidate`, supply verified `RC_FRONTEND_DIGEST`, `RC_BACKEND_DIGEST`, `RC_EXPORTER_DIGEST` and `RC_MCP_DIGEST` as 64 hex digits each. Missing values stop the test before deployment. The RC has only been checked at source level here.
 - `npm run package:linux` emits a bundle and SHA-256 file for the Docker daemon's Linux architecture. Verify the checksum in `test-results/` and extract to a clean directory. Follow the [Linux guide](linux.md) with a disposable account. Verify read-only first contact, a real client call, explicit edit approval and credential removal. Use a temporary `CODEX_HOME` for Codex tests.
 

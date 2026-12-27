@@ -140,7 +140,23 @@ try {
   );
   const exported = await gateway.export(reopened, { shapeId: shape, format: 'png' });
   assert.equal(exported.content[0].type, 'image');
-  console.log('PASS read, open, edit, flush, cold reopen and export on isolated stack');
+  const renamed = await gateway.apply!({ url, mode: 'browser', operations: [{ type: 'rename', id: shape, name: 'Renamed' }] });
+  assert.equal(renamed.route, 'browser');
+  assert.equal(data(await gateway.read(url, { view: 'shapes', shapeIds: [shape] })).shapes[0].name, 'Renamed');
+  console.log('PASS read, open, edit, flush, cold reopen, export and plugin batch lookup on isolated stack');
+  if (subpath) {
+    const bytes = Buffer.from(exported.content[0].data, 'base64');
+    const filled = data(await gateway.execute(reopened, `
+      const image=await penpot.uploadMediaData('subpath',new Uint8Array([${bytes.join(',')}]),'image/png');
+      const layer=penpot.createRectangle();
+      layer.fills=[{fillImage:image,fillOpacity:1}];return layer.id;
+    `)).result;
+    await gateway.closeDocument(reopened);
+    const result = await gateway.exportSavedFill(url, filled);
+    assert.equal(result.content[0].type, 'image');
+    assert.equal(result.content[0].data, exported.content[0].data);
+    console.log('PASS saved PNG uses the configured site subpath');
+  }
 } finally {
   try {
     await gateway.shutdown();

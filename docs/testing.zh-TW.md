@@ -35,7 +35,7 @@ npm run test:reads
 | `npm run test:faults` | 瀏覽器遺失、逾時、啟動、帶工作關機、復原讀取與重試。限本機測試站 |
 | `npm run test:reads` | 團隊與專案清單、條件讀取、3,000 圖形同欄位比較、第二頁、局部讀取與寫後可見性 |
 | `npm run test:research` | [臨時團隊實驗](write-research.zh-TW.md)，驗證團隊搜尋、撤權、文字修改、過期版本、協作與還原歷史版本。限本機測試站 |
-| `npm run test:changes` | 隔離的 HTTP MCP 驗收。磁碟復原紀錄、8 組編輯憑證與 1 組唯讀憑證、同檔衝突、1,000 個矩形、兩個圖層同批修改、強制外掛、橫排與直排 Flex、文字與本地元件實例。`apply-changes.json` 記錄單次結果 |
+| `npm run test:changes` | 隔離的 HTTP MCP 驗收。磁碟復原紀錄、8 組編輯憑證與 1 組唯讀憑證、同檔衝突、1,000 個矩形、兩個圖層同批修改、強制外掛、文字與本地元件實例。另與外掛逐一比對 PNG 原始填圖、固定畫板、橫排和直排 Flex、原生重排、重新開啟與繪製順序。`apply-changes.json` 記錄單次結果 |
 | `npm run bench:changes` | [HTTP MCP 寫入比較](performance.zh-TW.md)。使用本機臨時團隊測量 `apply_changes` 與官方外掛腳本，涵蓋 8 個客戶端共用一組憑證。結果存於 `test-results/mcp-writes.json` |
 | `npm run test:write-agents` | 無瀏覽器的同檔排程、過期計畫、跨檔並行與寫入回應遺失 |
 | `npm run bench:write`、`npm run bench:write-agents` | [寫入實測](write-research.zh-TW.md)。分別比較矩形批次、單一物件及 8 個模擬 Agent 同檔連續修改。依序執行，需數分鐘 |
@@ -46,7 +46,7 @@ npm run test:reads
 ## 發行前驗證
 
 - `npm run test:official` 需要網路。確認 [2.20.0](https://github.com/penpot/penpot/releases/tag/2.20.0) 和 [2.20.1-RC2](https://github.com/penpot/penpot/releases/tag/2.20.1-RC2) 的六個 MCP 檔案相同，以及四項讀取指令存在。原始碼比對無法證明執行期相容。
-- 用 `npm run test:legacy` 測試 2.18.6。用 `node --import tsx test/compatibility.ts --subpath` 測試 2.20.0 的 `/penpot/` 子路徑。每次建立獨立 Compose 專案，使用 19002、14421 和 14422，驗證登入、讀取、編輯、確認儲存、冷啟動重開與匯出 PNG。結束時只移除該次測試的 volumes。
+- 用 `npm run test:legacy` 測試 2.18.6。用 `node --import tsx test/compatibility.ts --subpath` 測試 2.20.0 的 `/penpot/` 子路徑。每次建立獨立 Compose 專案，使用 19002、14421 和 14422，驗證登入、讀取、編輯、確認儲存、冷啟動重開、匯出 PNG 和強制 Browser 批次。子路徑測試另比對已儲存的填圖與上傳的 PNG。結束時只移除該次測試的 volumes。
 - `npm run test:candidate` 需要已核對的 `RC_FRONTEND_DIGEST`、`RC_BACKEND_DIGEST`、`RC_EXPORTER_DIGEST` 與 `RC_MCP_DIGEST`，各填 64 位十六進位字元。缺少時在部署前停止。本次候選版只比對官方原始碼。
 - `npm run package:linux` 依 Docker daemon 的 Linux 架構產生發行包與 SHA-256 檔。在 `test-results/` 驗證後解壓到空目錄。依[Linux 指南](linux.zh-TW.md)使用測試帳號，驗證初次連線唯讀、真實 client 呼叫、編輯授權和移除憑證。Codex 測試使用臨時 `CODEX_HOME`。
 
