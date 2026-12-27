@@ -67,7 +67,11 @@ export interface Patch {
   rowGap?: number;
   columnGap?: number;
 }
-export type Plan = DirectPlan | { route: 'browser'; reason: string; patches: Patch[] };
+export type Plan = DirectPlan | {
+  route: 'browser';
+  reason: 'server_policy' | 'requested' | 'active_editor' | 'file_format' | 'design_dependencies';
+  patches: Patch[];
+};
 
 export function conflict() {
   return new GatewayError('WRITE_CONFLICT', 'The design changed before dispatch. No edits ran. Read it again before replanning.');

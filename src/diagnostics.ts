@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import type { Plan } from './changes.js';
 import { GatewayError } from './errors.js';
 
 export type Operation = 'gateway_status' | 'list_documents' | 'read_document' | 'open_document' | 'open_page' | 'inspect_document' | 'apply_changes' | 'execute_code' | 'flush_document' | 'export_shape' | 'export_saved_fill' | 'close_document' | 'high_level_overview' | 'penpot_api_info' | 'idle_reclaim' | 'worker_eviction' | 'shutdown';
@@ -7,7 +8,15 @@ type Phase = 'activationMs' | 'upstreamMs' | 'saveMs' | 'cleanupMs' | 'workerWai
 type Lifecycle = 'browser_started' | 'browser_closed' | 'editor_ready' | 'editor_lost' | 'page_selected';
 type RecordSink = (record: Record<string, unknown>) => void;
 interface Timing { activationMs: number; upstreamMs: number; saveMs: number; cleanupMs: number; workerWaitMs: number; backendMs: number; backendCalls: number; backendBytes:number; cacheRevalidations: number; upstreamCalls: number; connectionProbeRetries: number; }
-interface Scope { requestId: string; operation: Operation; workerId?: string; timing: Timing; phase?: Phase; live: { value: boolean }; }
+interface Scope {
+  requestId: string;
+  operation: Operation;
+  workerId?: string;
+  timing: Timing;
+  phase?: Phase;
+  live: { value: boolean };
+  batch?: Pick<Plan, 'route' | 'reason'> & { dryRun: boolean; verified?: boolean };
+}
 
 function toolResult(value: unknown): { isError?: unknown; content?: unknown } | undefined {
   if (!value || typeof value !== 'object') return;
@@ -51,9 +60,17 @@ export class Diagnostics {
         const timing = Object.fromEntries(Object.entries(scope.timing).map(([key, value]) => [key, Math.round(Math.max(0, value) * 100) / 100]));
         this.emit({ event: 'request', requestId: scope.requestId, ...(workerId ? {workerId} : {}), operation, outcome: errorCode ? 'error' : 'ok', ...(errorCode ? { errorCode } : {}),
           queuedAhead, queueMs: Math.round((started - queuedAt) * 100) / 100, totalMs: Math.round((performance.now() - queuedAt) * 100) / 100,
-          ...timing, responseContentBytes: contentBytes(toolResult(value)) });
+          ...scope.batch, ...timing, responseContentBytes: contentBytes(toolResult(value)) });
       }
     });
+  }
+  batch({ route, reason }: Pick<Plan, 'route' | 'reason'>, dryRun: boolean) {
+    const scope = this.context.getStore();
+    if (scope?.operation === 'apply_changes') scope.batch = { route, reason, dryRun };
+  }
+  verified(ok: boolean) {
+    const batch = this.context.getStore()?.batch;
+    if (batch) batch.verified = ok;
   }
   busy(operation: Operation, queuedAhead: number) {
     this.emit({ event: 'request', requestId: randomUUID(), operation, outcome: 'rejected', errorCode: 'BUSY', queuedAhead, queueMs: 0, totalMs: 0 });

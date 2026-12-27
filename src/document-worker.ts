@@ -138,6 +138,7 @@ export class DocumentWorker {
       checkCancelled(job);
       const before = await store.snapshot(target);
       const plan = planBatch(batch, before, store.writeMode === 'browser', liveEditor());
+      this.diagnostics.batch(plan, batch.dryRun);
       checkCancelled(job);
       const info = {
         fileId: before.fileId, pageId: before.pageId, route: plan.route, reason: plan.reason,
@@ -201,7 +202,11 @@ export class DocumentWorker {
     try {
       after = await store.snapshot(page);
       shapeIds = verifyBatch(before, after, plan, ids);
-    } catch { throw unconfirmed(); }
+      this.diagnostics.verified(true);
+    } catch {
+      this.diagnostics.verified(false);
+      throw unconfirmed();
+    }
     await this.saved();
     return { snapshotId: after.snapshotId, revision: after.revn, tempIdToRealId: ids, shapeIds };
   }

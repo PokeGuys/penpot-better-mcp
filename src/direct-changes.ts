@@ -7,7 +7,7 @@ export const rootId = '00000000-0000-0000-0000-000000000000';
 
 export interface DirectPlan {
   route: 'browserless';
-  reason: string;
+  reason: 'independent_rectangles' | 'layer_properties' | 'fixed_boards' | 'new_flex_boards';
   patches: Patch[];
   boxes: Map<string, Geometry>;
   flex: Set<string>;
@@ -53,7 +53,7 @@ export function planDirect({ objects }: Snapshot, patches: Patch[]): DirectPlan 
   const lines = new Map<string, ReturnType<typeof flexLine>>();
   const boards = new Set<string>();
   const boxes = new Map<string, Geometry>();
-  let reason = 'independent_rectangles';
+  let reason: DirectPlan['reason'] = 'independent_rectangles';
   for (const p of patches) {
     const c = p.create;
     if (c) {

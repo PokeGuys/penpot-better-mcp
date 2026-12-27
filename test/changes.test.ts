@@ -7,6 +7,7 @@ import { createMcpServer } from '../src/server.js';
 import { batchSchema, directChanges, planBatch, pluginCode, rootId, verifyBatch, type Snapshot } from '../src/changes.js';
 import { loadConfig } from '../src/config.js';
 import { clientContext } from '../src/access.js';
+import { Diagnostics } from '../src/diagnostics.js';
 import { Gateway } from '../src/gateway.js';
 import type { ChangeStore, BatchInput } from '../src/changes.js';
 import type { DesignAdapter } from '../src/adapter.js';
@@ -91,12 +92,12 @@ const site = new URL(url).origin;
 const link = site + '/#/workspace?team-id=' + randomUUID() + '&file-id=' + before.fileId;
 const input: BatchInput = { url: link, operations: [{ type: 'rename', id, name: 'New' }] };
 const unexpected = async (): Promise<never> => assert.fail('Unexpected browser activity');
-function gateway(changes: ChangeStore, adapter: Partial<DesignAdapter> = {}, journal?: RecoveryJournal) {
+function gateway(changes: ChangeStore, adapter: Partial<DesignAdapter> = {}, journal?: RecoveryJournal, diagnostics?: Diagnostics) {
   return new Gateway(() => ({
     hasResources: false, open: unexpected, openPage: unexpected, execute: unexpected, flush: unexpected,
     documentation: unexpected, exportShape: unexpected, flushPending: async () => {}, release() {}, close: async () => {},
     ...adapter,
-  }), site, 60000, undefined, 1, { changes, clear() {}, readFill: unexpected, read: async () => ({
+  }), site, 60000, diagnostics, 1, { changes, clear() {}, readFill: unexpected, read: async () => ({
     content: [{ type: 'text', text: JSON.stringify({ snapshotId: before.snapshotId }) }],
   }) }, journal);
 }
@@ -152,6 +153,7 @@ test('uncertain backend, missing verification or partial plugin results pause la
     const dir = await mkdtemp(join(tmpdir(), 'penpot-change-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
     let submissions = 0, scripts = 0;
+    const records: Record<string, unknown>[] = [];
     const make = () => gateway({
       writeMode: failure === 'plugin' ? 'browser' : 'auto',
       snapshot: async () => before,
@@ -162,7 +164,7 @@ test('uncertain backend, missing verification or partial plugin results pause la
     }, { execute: async () => {
       scripts++;
       return { isError: true, content: [{ type: 'text', text: 'Partial script failure' }] };
-    } }, new RecoveryJournal(site, dir));
+    } }, new RecoveryJournal(site, dir), new Diagnostics(record => records.push(record)));
     const g = make();
     const [first, second] = [g.apply!(input), g.apply!(input)];
     await Promise.all([
@@ -177,6 +179,10 @@ test('uncertain backend, missing verification or partial plugin results pause la
     assert((await restarted.read(link))._meta?.recovery);
     assert.equal(scripts, failure === 'plugin' ? 1 : 0);
     assert.equal(submissions + scripts, 1);
+    const trace = records.find(r => r.errorCode === 'SAVE_UNCONFIRMED')!;
+    assert.equal(trace.route, failure === 'plugin' ? 'browser' : 'browserless');
+    assert.equal(trace.verified, failure === 'readback' ? false : undefined);
+    assert(!JSON.stringify(records).includes(id));
     await restarted.shutdown();
   }
 });

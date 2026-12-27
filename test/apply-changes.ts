@@ -232,6 +232,11 @@ try {
   assert.deepEqual((await design.read()).objects, expected);
   assert.equal(starts(), previous);
   await checkBoards(team.createFile, (name, args) => call(0, name, args), starts);
+  const traces = events.filter(e => e.operation === 'apply_changes');
+  for (const reason of ['independent_rectangles', 'layer_properties', 'fixed_boards', 'new_flex_boards'])
+    assert(traces.some(e => e.route === 'browserless' && e.reason === reason && e.verified === true));
+  assert(traces.some(e => e.route === 'browser' && e.reason === 'active_editor' && e.dryRun && !('verified' in e)));
+  assert(!JSON.stringify(traces).includes(ids.$row));
   assert.equal((await gateway.pendingReviews()).count, 0);
   assert.deepEqual(await readdir(recoveryDir), []);
   console.log('PASS forced browser, live editor guard, mixed layout, typography and instance synchronization');
