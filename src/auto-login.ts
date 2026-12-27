@@ -1,4 +1,4 @@
-import { open, stat } from 'node:fs/promises';
+import { constants, open, stat } from 'node:fs/promises';
 import type { APIRequestContext } from 'playwright';
 import { passwordLogin, profile, SessionExpired } from './auth.js';
 import { GatewayError } from './errors.js';
@@ -19,7 +19,8 @@ export function autoLogin(site: string, storageState?: string, profileId?: strin
 }
 
 async function passwordFrom(path: string) {
-  const file = await open(path, 'r');
+  // Opening a misconfigured FIFO for reading can stall every login waiter.
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const meta = await file.stat();
     if (!meta.isFile() || meta.size > 16384 || (process.platform !== 'win32' && meta.mode & 0o077))
@@ -50,15 +51,16 @@ export class AutoLogin {
   }
 
   private async seed() {
-    if (this.current) return this.current.state;
-    if (!this.initial) return;
+    // The managed session fingerprint covers the contents, not the mode.
+    // Recheck permissions even while using renewed cookies from memory.
+    if (!this.initial) return this.current?.state;
     const info = await stat(this.initial).catch(error => {
       if (error.code !== 'ENOENT') throw error;
     });
-    if (!info) return;
+    if (!info) return this.current?.state;
     if (!info.isFile() || (process.platform !== 'win32' && info.mode & 0o077))
       throw new GatewayError('INSECURE_SESSION', 'Check Penpot session permissions (0600).');
-    return this.initial;
+    return this.current?.state ?? this.initial;
   }
 
   private async verify(api: APIRequestContext, renewed: boolean): Promise<Login> {
@@ -89,7 +91,6 @@ export class AutoLogin {
     const denied = () => new GatewayError('AUTH_REQUIRED',
       'Automatic sign-in failed. Check the account, password file (0600) and login policy. Wait one minute before retrying.');
     if (Date.now() < this.retryAfter) throw denied();
-    this.retryAfter = Date.now() + 60_000;
     const api = await request.newContext();
     try {
       await passwordLogin(api, this.site, this.email, await passwordFrom(this.passwordFile));
@@ -97,6 +98,7 @@ export class AutoLogin {
       this.retryAfter = 0;
       return login;
     } catch (error) {
+      this.retryAfter = Date.now() + 60_000;
       if (error instanceof GatewayError) throw error;
       throw denied();
     } finally { await api.dispose(); }

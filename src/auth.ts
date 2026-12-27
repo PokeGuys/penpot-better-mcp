@@ -2,6 +2,7 @@ import { mkdir, writeFile, rename } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import type { APIRequestContext, BrowserContext } from 'playwright';
+import { z } from 'zod';
 import { siteUrl } from './site.js';
 import { retryRead, temporaryStatus, TemporaryReadFailure } from './read-retry.js';
 
@@ -30,8 +31,10 @@ async function rpc(context: LoginContext, baseUrl: string, name: string, data: o
 export async function profile(context: LoginContext, baseUrl: string) {
   const user = await (await rpc(context, baseUrl, 'get-profile')).json();
   if (user?.id === '00000000-0000-0000-0000-000000000000') throw new SessionExpired();
-  if (!user?.id || typeof user.email !== 'string' || !user.email) throw new Error('Sign in again.');
-  return { id: String(user.id), email: user.email as string, mcpEnabled: !!user.props?.mcpEnabled };
+  // Only persist an identity that the managed client policy can load again.
+  const id = z.uuid().parse(user?.id);
+  if (typeof user.email !== 'string' || !user.email.trim()) throw new Error('Sign in again.');
+  return { id, email: user.email as string, mcpEnabled: !!user.props?.mcpEnabled };
 }
 
 export async function passwordLogin(context: LoginContext, baseUrl: string, email: string, password: string) {

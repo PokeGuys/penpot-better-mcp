@@ -58,6 +58,8 @@ try {
   setup('init');
   assert.equal(await readFile(storageState, 'utf8'), seed);
   assert.deepEqual(await loadPolicy(policy, site), p);
+  await privateFile(storageState, seed + '\n');
+  assert.equal(await auth('Bearer ' + p.clients[0].token), undefined, 'renewal cannot override a changed seed');
   assert(!JSON.stringify(records).includes(fixtureAccount.password));
   console.log('PASS unattended setup, server logout, saved reads, warm editor renewal and pinned read-only policy');
 } finally {

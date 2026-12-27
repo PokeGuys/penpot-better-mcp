@@ -28,11 +28,14 @@
 
 ```dotenv
 PENPOT_BASE_URL=https://design.example.org/penpot/
+PENPOT_MCP_ROUTING=paired
 PENPOT_LOGIN_EMAIL=agent@example.org
 PENPOT_LOGIN_PASSWORD_FILE=.state/penpot-password
 ```
 
-用 `./setup status` 檢查。此模式在後端請求和使用編輯器前增加帳號查詢，同時進來的查詢共用結果。登入狀態缺失或過期時自動登入，失敗後等一分鐘才允許再試。網路問題、檔案權限不足或帳號不符不會觸發密碼重試。續期不重送寫入、不更改 client 權限，也不會自動啟用官方 MCP。需要編輯時另行執行 `./setup enable-edit`。無法自動處理 SSO 或 MFA。
+用 `./setup status` 檢查。此模式在後端請求和使用編輯器前增加帳號查詢，同時進來的查詢共用結果。首次使用或登入過期時自動登入，密碼登入失敗後，同一程序會等一分鐘才允許再試。網路問題、檔案權限不足或帳號不符不會觸發密碼重試。續期不重送寫入、不更改 client 權限，也不會自動啟用官方 MCP。需要編輯時另行執行 `./setup enable-edit`。無法自動處理 SSO 或 MFA。
+
+受管安裝會把連線權限綁定到原始 `.state/session.json`。若該檔遺失或在安裝工具外遭到更改，請核對設定，再用原帳號執行 `./setup login` 恢復綁定。
 
 執行期間的新 Session 只保留在記憶體，維持原本的唯讀掛載與登入檔綁定。重啟後重新檢查登入檔，必要時再次登入。各編輯器須先確認儲存才能用新 Cookie 重開，重開會清除外掛暫存。替換密碼檔後下次登入生效，若要立即更新磁碟上的登入檔可用 `./setup login`。切換帳號前請移除兩項登入設定並重啟。原生 Node 及手動 Compose 的 Gateway 與登入工具也支援這兩個選項。
 

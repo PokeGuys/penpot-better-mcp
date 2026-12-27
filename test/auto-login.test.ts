@@ -17,9 +17,10 @@ test('automatic login is opt-in, scoped, single-flight and refuses account chang
   const dir = await mkdtemp(join(tmpdir(), 'pbm-credentials-'));
   const file = join(dir, 'secret');
   const email = 'agent@example.invalid', profileId = randomUUID();
-  let password = randomUUID(), currentId = profileId, session = '', logins = 0, status = 200;
+  let password = randomUUID(), currentId: string = profileId, session = '', logins = 0, status = 200;
   const paths: string[] = [];
   let holdProfile: Promise<void> | undefined;
+  let failedLogin = () => {};
   const server = createServer(async (req, res) => {
     const path = req.url!;
     paths.push(path);
@@ -30,7 +31,7 @@ test('automatic login is opt-in, scoped, single-flight and refuses account chang
       let text = '';
       for await (const c of req) text += c;
       const data = JSON.parse(text);
-      if (data.email !== email || data.password !== password) res.statusCode = 401;
+      if (data.email !== email || data.password !== password) { failedLogin(); res.statusCode = 401; }
       else {
         session = 'auth-token=' + randomUUID();
         res.setHeader('Set-Cookie', session + '; HttpOnly; Path=/site/');
@@ -58,6 +59,15 @@ test('automatic login is opt-in, scoped, single-flight and refuses account chang
   const parallel = () => Promise.all(Array.from({ length: 8 }, () => login.ensure()));
   const [first] = await parallel();
   assert.equal(logins, 1);
+  if (process.platform !== 'win32') {
+    const seed = join(dir, 'session.json');
+    await privateFile(seed, JSON.stringify(first.state));
+    const seeded = autoLogin(site, seed, profileId, env)!;
+    await seeded.ensure();
+    await chmod(seed, 0o644);
+    await assert.rejects(seeded.ensure(), { code: 'INSECURE_SESSION' });
+    assert.equal(logins, 1);
+  }
   for (status of [403, 502]) {
     const start = paths.length;
     await assert.rejects(login.ensure(), { code: status === 502 ? 'BACKEND_UNAVAILABLE' : 'AUTH_CHECK_FAILED' });
@@ -92,16 +102,29 @@ test('automatic login is opt-in, scoped, single-flight and refuses account chang
   assert.equal(logins, 2);
   session = '';
   password = randomUUID();
+  // A slow failure must still leave a full cooldown after the server responds.
+  const now = Date.now;
+  let elapsed = 0;
+  const time = t.mock.method(Date, 'now', () => now() + elapsed);
+  failedLogin = () => { elapsed += 25_000; };
   await assert.rejects(login.ensure(), { code: 'AUTH_REQUIRED' });
+  elapsed += 40_000;
   await assert.rejects(login.ensure(), { code: 'AUTH_REQUIRED' });
+  time.mock.restore();
   assert.equal(logins, 3, 'failed login must cool down');
   status = 503;
   await assert.rejects(autoLogin(site, undefined, profileId, env)!.ensure(), { code: 'AUTH_REQUIRED' });
   assert.equal(logins, 4, 'a 503 must not replay a password submission');
+  status = 200;
+  currentId = 'invalid-profile';
+  await privateFile(file, password);
+  await assert.rejects(autoLogin(site, undefined, undefined, env)!.ensure(),
+    { code: 'AUTH_REQUIRED' }, 'a fresh install cannot pin a malformed profile');
+  assert.equal(logins, 5);
   if (process.platform !== 'win32') {
     await chmod(file, 0o644);
     await assert.rejects(autoLogin(site, undefined, profileId, env)!.ensure(), { code: 'AUTH_REQUIRED' });
-    assert.equal(logins, 4);
+    assert.equal(logins, 5);
   }
   assert(paths.every(p => ['/site/api/rpc/command/login-with-password', '/site/api/rpc/command/get-profile',
     '/site/api/rpc/command/get-teams'].includes(p)));

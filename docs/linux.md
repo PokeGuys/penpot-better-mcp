@@ -28,11 +28,14 @@ For a password-enabled service account, supply a private single-line password fi
 
 ```dotenv
 PENPOT_BASE_URL=https://design.example.org/penpot/
+PENPOT_MCP_ROUTING=paired
 PENPOT_LOGIN_EMAIL=agent@example.org
 PENPOT_LOGIN_PASSWORD_FILE=.state/penpot-password
 ```
 
-Check `./setup status`. This mode adds a profile check before authenticated backend requests and editor use. The gateway shares concurrent checks and signs in on demand if the session is missing or expired. A failed password login has a one-minute cooldown. Network failures, permission denials and account mismatches do not prompt password retries. Renewal never replays edits, changes client privileges or enables MCP automatically. Use `./setup enable-edit` explicitly. SSO and MFA challenges require separate handling.
+Check `./setup status`. This mode adds a profile check before authenticated backend requests and editor use. The gateway shares concurrent checks and signs in on first use or when the session expires. After a failed password login the process waits one minute before another attempt. Network failures, permission denials and account mismatches do not prompt password retries. Renewal never replays edits, changes client privileges or enables MCP automatically. Use `./setup enable-edit` explicitly. SSO and MFA challenges require separate handling.
+
+Managed installations bind client access to the original `.state/session.json`. If that file is missing or has changed outside setup, check the configuration and run `./setup login` with the original account to restore the binding.
 
 Runtime renewals stay in memory. The read-only mount and pinned session file are unchanged. After restart the gateway rechecks that file and signs in again if needed. Each editor confirms saves before reopening with renewed cookies, which resets temporary Plugin storage. Replace the password file for the next sign-in. Use `./setup login` to refresh the stored session immediately. Remove both settings and restart before switching accounts. With native Node or manual Compose the same options work for the gateway and the login helper.
 
