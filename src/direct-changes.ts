@@ -5,6 +5,13 @@ import type { IdMap, Patch, Plan, Shape, Snapshot } from './changes.js';
 export const rootId = '00000000-0000-0000-0000-000000000000';
 type Geometry = { x: number; y: number; width: number; height: number };
 
+export interface DirectPlan {
+  route: 'browserless';
+  reason: string;
+  patches: Patch[];
+  boxes: Map<string, Geometry>;
+}
+
 function independent(s: Shape) {
   return !s.blocked && !s.rotation && !s.flipX && !s.flipY && !s.componentId && !s.componentFile &&
     !s.componentRoot && !s.mainInstance && !s.shapeRef && !s.touched && !s.remoteSynced &&
@@ -21,29 +28,47 @@ function singleColor(s: Shape) {
 
 // Validate each touched child list once. Only the root and its immediate boards
 // can be parents here, so no unexamined ancestor can carry a component override.
-export function directReason({ objects }: Snapshot, patches: Patch[]) {
+export function planDirect({ objects }: Snapshot, patches: Patch[]): DirectPlan | undefined {
   const root = objects[rootId];
   if (root.layout || !independent(root)) return;
   const members = new Map<string, Set<string>>();
-  function contains(parent: Shape, id: string) {
-    if (typeof parent.id !== 'string' || !Array.isArray(parent.shapes)) return false;
+  function children(parent: Shape) {
+    if (typeof parent.id !== 'string' || !Array.isArray(parent.shapes)) return;
     let ids = members.get(parent.id);
     if (!ids) {
       ids = new Set(parent.shapes);
-      if (ids.size !== parent.shapes.length) return false;
+      if (ids.size !== parent.shapes.length) return;
       members.set(parent.id, ids);
     }
-    return ids.has(id);
+    return ids;
   }
   function board(s: Shape) {
     return s.type === 'frame' && s.parentId === rootId && s.frameId === rootId &&
-      typeof s.id === 'string' && contains(root, s.id) && independent(s) && Array.isArray(s.shapes) &&
+      typeof s.id === 'string' && children(root)?.has(s.id) && independent(s) && Array.isArray(s.shapes) &&
       (!s.layout || s.layout === 'flex');
   }
+  const withBoards = patches.some(({ create: c }) => c?.kind === 'frame' || c?.parentId);
+  if (withBoards && root.shapes !== undefined && !children(root)) return;
+  const boards = new Set<string>();
+  const boxes = new Map<string, Geometry>();
   let reason = 'independent_rectangles';
   for (const p of patches) {
-    if (p.create) {
-      if (p.create.kind !== 'rect' || p.create.parentId) return;
+    const c = p.create;
+    if (c) {
+      if ((c.kind !== 'rect' && c.kind !== 'frame') || c.direction) return;
+      if (c.kind === 'frame') boards.add(p.id);
+      if (c.parentId && !boards.has(c.parentId)) {
+        const parent = objects[c.parentId];
+        if (parent?.id !== c.parentId || !board(parent) || parent.layout || !children(parent) ||
+            (parent.transform && !isDeepStrictEqual(parent.transform, matrix)) ||
+            (parent.transformInverse && !isDeepStrictEqual(parent.transformInverse, matrix))) return;
+      }
+      // Preserve the exact-coordinate contract for standalone rectangles.
+      if (!withBoards) continue;
+      reason = 'fixed_boards';
+      const geometry = resize(c);
+      if (!geometry) return;
+      boxes.set(p.id, geometry);
       continue;
     }
     if (p.text !== undefined || p.rowGap !== undefined || p.columnGap !== undefined) return;
@@ -54,14 +79,31 @@ export function directReason({ objects }: Snapshot, patches: Patch[]) {
       if (!board(s)) return;
     } else if (s.type !== 'rect' && s.type !== 'circle' && s.type !== 'path' && s.type !== 'text') return;
     if (s.parentId === rootId) {
-      if (s.constraintsH || s.constraintsV || !contains(root, p.id)) return;
+      if (s.constraintsH || s.constraintsV || !children(root)?.has(p.id)) return;
     } else {
       const parent = objects[s.parentId];
-      if (parent?.id !== s.parentId || !board(parent) || !contains(parent, p.id)) return;
+      if (parent?.id !== s.parentId || !board(parent) || !children(parent)?.has(p.id)) return;
     }
-    if (s.type !== 'rect' || s.parentId !== rootId) reason = 'layer_properties';
+    if (reason === 'independent_rectangles' && (s.type !== 'rect' || s.parentId !== rootId)) reason = 'layer_properties';
   }
-  return reason;
+  return { route: 'browserless', reason, patches, boxes };
+}
+
+// The 2.20 plugin sets x/y on a 100 × 100 box, then resizes with a
+// single-precision matrix. Tiny rounding differences can change PNG bounds.
+function resize({ x, y, width, height }: Geometry) {
+  function axis(origin: number, size: number) {
+    const ratio = size / 100;
+    const scale = Math.fround(ratio);
+    const start = origin * scale + Math.fround(origin * (1 - ratio));
+    // The editor can skip nearly-identity transforms. Reject ambiguous
+    // geometry before submission, including drift outside our readback bounds.
+    if ((size !== 100 && Math.abs(size - 100) < 0.1) ||
+        Math.abs(start - origin) > Math.max(.001, Math.abs(origin) * 1e-6)) return;
+    return { start: start || 0, size: 100 * scale };
+  }
+  const h = axis(x, width), v = axis(y, height);
+  if (h && v) return { x: h.start, y: v.start, width: h.size, height: v.size };
 }
 
 const matrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
@@ -71,7 +113,7 @@ export function rectangle(id: string, name: string, color: string, { x, y, width
     type: 'add-obj' as const, id, parentId: rootId, frameId: rootId,
     obj: {
       id, name, parentId: rootId, frameId: rootId, type: 'rect', x, y, width, height,
-      rotation: 0, transform: matrix, transformInverse: matrix,
+      rotation: 0, flipX: null, flipY: null, transform: matrix, transformInverse: matrix,
       points: [{ x, y }, { x: x + width, y }, { x: x + width, y: y + height }, { x, y: y + height }],
       selrect: { x, y, width, height, x1: x, y1: y, x2: x + width, y2: y + height },
       r1: 0, r2: 0, r3: 0, r4: 0, proportion: 1, proportionLock: false, fills: fills(color), strokes: [],
@@ -83,14 +125,29 @@ export type Change = ReturnType<typeof rectangle> | {
   type: 'mod-obj'; id: string; operations: { type: 'set'; attr: 'name' | 'fills'; val: unknown }[];
 };
 
+function addBox(plan: DirectPlan, p: Patch, ids: IdMap) {
+  const c = p.create!;
+  if (c.kind !== 'frame' && c.kind !== 'rect') throw new Error('Expected board or rectangle');
+  const box = plan.boxes.get(p.id);
+  const change = rectangle(ids[p.id], p.name!, p.color!, box ?? c);
+  if (!box) return change;
+  const parentId = c.parentId ? ids[c.parentId] ?? c.parentId : rootId;
+  change.parentId = change.frameId = parentId;
+  Object.assign(change.obj, {
+    parentId, frameId: parentId,
+    ...(c.kind === 'frame' && { type: 'frame', shapes: [], hideFillOnExport: false }),
+    ...(c.parentId && { constraintsH: 'left', constraintsV: 'top' }),
+  });
+  return change;
+}
+
 export function directChanges(plan: Plan) {
   if (plan.route !== 'browserless') throw new Error('Expected direct plan');
   const tempIdToRealId: IdMap = {};
   const changes = plan.patches.map<Change>(p => {
     if (p.create) {
-      if (p.create.kind !== 'rect' || p.create.parentId) throw new Error('Expected an independent rectangle');
-      const id = tempIdToRealId[p.id] = randomUUID();
-      return rectangle(id, p.name!, p.color!, p.create);
+      tempIdToRealId[p.id] = randomUUID();
+      return addBox(plan, p, tempIdToRealId);
     }
     const change: Change = { type: 'mod-obj', id: p.id, operations: [] };
     if (p.name !== undefined) change.operations.push({ type: 'set', attr: 'name', val: p.name });
@@ -102,14 +159,17 @@ export function directChanges(plan: Plan) {
 
 // Only the requested fields can change. Include each affected parent once so
 // reorderings, orphaned layers and incidental layout changes fail confirmation.
-export function matchesDirectEdit(before: Snapshot, after: Snapshot, patches: Patch[], ids: IdMap) {
-  const expected = new Map<string, Shape>();
-  const root = before.objects[rootId];
-  const added: string[] = [];
-  expected.set(rootId, root);
-  for (const p of patches) {
+export function matchesDirectEdit(before: Snapshot, after: Snapshot, plan: DirectPlan, ids: IdMap) {
+  if (before.version !== after.version) return false;
+  const expected = new Map<string, Shape>([[rootId, before.objects[rootId]]]);
+  const appended = new Map<string, string[]>();
+  for (const p of plan.patches) {
     if (p.create) {
-      added.push(ids[p.id]);
+      const { id, parentId, obj } = addBox(plan, p, ids);
+      expected.set(id, obj);
+      const children = appended.get(parentId);
+      if (children) children.push(id);
+      else appended.set(parentId, [id]);
       continue;
     }
     const old = before.objects[p.id];
@@ -117,7 +177,10 @@ export function matchesDirectEdit(before: Snapshot, after: Snapshot, patches: Pa
     if (!expected.has(parent)) expected.set(parent, before.objects[parent]);
     expected.set(p.id, { ...old, ...(p.name !== undefined && { name: p.name }), ...(p.color && { fills: fills(p.color) }) });
   }
-  if (added.length) expected.set(rootId, { ...root, shapes: [...(root.shapes as string[] ?? []), ...added] });
+  for (const [id, children] of appended) {
+    const parent = expected.get(id) ?? before.objects[id];
+    expected.set(id, { ...parent, shapes: [...(parent.shapes as string[] ?? []), ...children] });
+  }
   for (const [id, shape] of expected) {
     if (!isDeepStrictEqual(shape, after.objects[id])) return false;
   }

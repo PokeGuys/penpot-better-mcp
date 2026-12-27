@@ -315,3 +315,65 @@ test('plugin preflight uses one lookup per target, supports older pages and stop
     assert.equal(shapes.get(id)?.name, 'unchanged');
   }
 });
+
+const panel = { ...create, type: 'create_board', tempId: '$panel', x: 720, y: 90, width: 96, height: 580 };
+const child = { ...create, parentId: '$panel' };
+function simulateAdds(initial: Snapshot, batch: ReturnType<typeof plan>) {
+  const { changes, tempIdToRealId: ids } = directChanges(batch);
+  const after = structuredClone(initial);
+  after.revn++;
+  for (const change of changes) {
+    if (change.type === 'add-obj') {
+      const { obj, id, parentId, frameId } = change;
+      assert.equal(parentId, obj.parentId);
+      assert.equal(frameId, obj.frameId);
+      after.objects[id] = structuredClone(obj);
+      (after.objects[parentId].shapes as string[]).push(id);
+    } else {
+      for (const op of change.operations) after.objects[change.id][op.attr] = op.val;
+    }
+  }
+  return { after, ids };
+}
+
+test('fixed boards preserve plugin bounds, parent links, sibling order and final coalesced fields', () => {
+  const initial = propertyPage();
+  delete initial.objects[board].layout;
+  delete initial.objects[board].layoutGap;
+  const batch = planBatch(parse([panel, child, { ...create, tempId: '$badge', parentId: board },
+    { ...child, tempId: '$extra', x: -19.25, width: 303.5 }, { ...rename, id: board },
+    { ...paint, id: '$panel' }, { ...rename, id: '$chip' }]), initial, false, false);
+  assert.equal(batch.reason, 'fixed_boards');
+  const { after, ids } = simulateAdds(initial, batch);
+  const frame = after.objects[ids.$panel], box = after.objects[ids.$chip];
+  assert.equal(frame.type, 'frame');
+  assert.equal(frame.hideFillOnExport, false);
+  assert.equal(frame.height, 580.0000190734863);
+  assert.deepEqual(frame.shapes, [ids.$chip, ids.$extra]);
+  assert.deepEqual(after.objects[board].shapes, [text, id, ids.$badge]);
+  assert.equal(box.constraintsH, 'left');
+  assert.equal(box.constraintsV, 'top');
+  assert.equal(box.name, rename.name);
+  assert.deepEqual(verifyBatch(initial, after, batch, ids), [ids.$panel, ids.$chip, ids.$badge, ids.$extra, board]);
+  for (const [target, diff] of [[ids.$panel, { shapes: [ids.$extra, ids.$chip] }], [ids.$panel, { hideFillOnExport: true }],
+    [board, { shapes: [text, id, ids.$badge, ids.$badge] }], [ids.$chip, { frameId: board }], [ids.$chip, { constraintsH: 'right' }],
+    [ids.$extra, { points: [] }], [ids.$extra, { selrect: {} }], [rootId, { shapes: [ids.$panel, board] }]] as const) {
+    const bad = structuredClone(after);
+    Object.assign(bad.objects[target], diff);
+    assert.throws(() => verifyBatch(initial, bad, batch, ids), { code: 'SAVE_UNCONFIRMED' });
+  }
+});
+
+test('fixed placement rejects ambiguous resize and dependent existing boards before dispatch', () => {
+  for (const extra of [{ layout: 'flex' }, { rotation: 30 }, { flipY: true }, { appliedTokens: {} },
+    { transform: { a: 2 } }, { maskedGroup: true }, { shapes: [text, text] }, { frameId: id }]) {
+    const file = propertyPage();
+    Object.assign(file.objects[board], { layout: undefined }, extra);
+    const batch = parse([panel, { ...child, parentId: board }]);
+    assert.equal(planBatch(batch, file, false, false).route, 'browser');
+    assert.throws(() => planBatch({ ...batch, mode: 'browserless' }, file, false, false), { code: 'BROWSER_REQUIRED' });
+  }
+  for (const bad of [{ width: 100.005 }, { width: 99999, x: 412543 }])
+    assert.equal(plan([{ ...panel, ...bad }, child]).route, 'browser');
+  assert.equal(plan([{ ...panel, width: 100, height: 100 }]).route, 'browserless');
+});

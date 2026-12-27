@@ -17,6 +17,7 @@ import { createHttpApp } from '../src/http.js';
 import { RecoveryJournal } from '../src/recovery.js';
 import { body, data, writeReport } from './support.js';
 import { isolatedTeam } from './write/fixture.js';
+import { checkBoards } from './write/boards.js';
 
 const team = await isolatedTeam();
 const recoveryDir = await mkdtemp(join(tmpdir(), 'penpot-batch-recovery-'));
@@ -230,6 +231,7 @@ try {
   expected[ids.$bottom].fills = [{ fillColor: '#cc4422', fillOpacity: 1 }];
   assert.deepEqual((await design.read()).objects, expected);
   assert.equal(starts(), previous);
+  await checkBoards(team.createFile, (name, args) => call(0, name, args), starts);
   assert.equal((await gateway.pendingReviews()).count, 0);
   assert.deepEqual(await readdir(recoveryDir), []);
   console.log('PASS forced browser, live editor guard, mixed layout, typography and instance synchronization');

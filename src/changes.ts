@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { DocumentTarget } from './document.js';
 import { GatewayError } from './errors.js';
-import { directReason, matchesDirectEdit, rootId, type Change } from './direct-changes.js';
+import { planDirect, matchesDirectEdit, rootId, type Change, type DirectPlan } from './direct-changes.js';
 
 export { directChanges, rectangle, rootId, type Change } from './direct-changes.js';
 export type IdMap = Record<string, string>;
@@ -67,11 +67,7 @@ export interface Patch {
   rowGap?: number;
   columnGap?: number;
 }
-export interface Plan {
-  route: 'browserless' | 'browser';
-  reason: string;
-  patches: Patch[];
-}
+export type Plan = DirectPlan | { route: 'browser'; reason: string; patches: Patch[] };
 
 export function conflict() {
   return new GatewayError('WRITE_CONFLICT', 'The design changed before dispatch. No edits ran. Read it again before replanning.');
@@ -158,8 +154,8 @@ export function planBatch(batch: Batch, before: Snapshot, browserOnly: boolean, 
   }
   // Only the final values of coalesced operations determine eligibility.
   const items = [...patches.values()];
-  const direct = !reason && directReason(before, items);
-  if (direct) return { route: 'browserless', reason: direct, patches: items };
+  const direct = !reason && planDirect(before, items);
+  if (direct) return direct;
   const fallback = reason || 'design_dependencies';
   if (batch.mode === 'browserless') throw new GatewayError('BROWSER_REQUIRED',
     'This batch needs the official plugin. No changes were submitted.', false, { reason: fallback });
@@ -291,6 +287,6 @@ export function verifyBatch(before: Snapshot, after: Snapshot, plan: Plan, ids: 
     if (children.length && (!Array.isArray(stored) || stored.length !== children.length ||
         !children.every((child, i) => stored[children.length - 1 - i] === child))) throw unconfirmed();
   }
-  if (plan.route === 'browserless' && !matchesDirectEdit(before, after, plan.patches, ids)) throw unconfirmed();
+  if (plan.route === 'browserless' && !matchesDirectEdit(before, after, plan, ids)) throw unconfirmed();
   return [...result];
 }
