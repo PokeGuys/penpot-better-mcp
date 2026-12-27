@@ -1,15 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { flexFields, flexLine, inFlexRange, resize, type Geometry } from './board-layout.js';
 import type { IdMap, Patch, Plan, Shape, Snapshot } from './changes.js';
 
 export const rootId = '00000000-0000-0000-0000-000000000000';
-type Geometry = { x: number; y: number; width: number; height: number };
 
 export interface DirectPlan {
   route: 'browserless';
   reason: string;
   patches: Patch[];
   boxes: Map<string, Geometry>;
+  flex: Set<string>;
 }
 
 function independent(s: Shape) {
@@ -49,13 +50,14 @@ export function planDirect({ objects }: Snapshot, patches: Patch[]): DirectPlan 
   }
   const withBoards = patches.some(({ create: c }) => c?.kind === 'frame' || c?.parentId);
   if (withBoards && root.shapes !== undefined && !children(root)) return;
+  const lines = new Map<string, ReturnType<typeof flexLine>>();
   const boards = new Set<string>();
   const boxes = new Map<string, Geometry>();
   let reason = 'independent_rectangles';
   for (const p of patches) {
     const c = p.create;
     if (c) {
-      if ((c.kind !== 'rect' && c.kind !== 'frame') || c.direction) return;
+      if (c.kind !== 'rect' && c.kind !== 'frame') return;
       if (c.kind === 'frame') boards.add(p.id);
       if (c.parentId && !boards.has(c.parentId)) {
         const parent = objects[c.parentId];
@@ -66,7 +68,14 @@ export function planDirect({ objects }: Snapshot, patches: Patch[]): DirectPlan 
       // Preserve the exact-coordinate contract for standalone rectangles.
       if (!withBoards) continue;
       reason = 'fixed_boards';
-      const geometry = resize(c);
+      const box = resize(c);
+      if (!box) return;
+      if (c.kind === 'frame' && c.direction) {
+        if (!inFlexRange(box)) return;
+        lines.set(p.id, flexLine(box, c.direction, p));
+      }
+      const place = c.parentId && lines.get(c.parentId);
+      const geometry = place ? place(box) : box;
       if (!geometry) return;
       boxes.set(p.id, geometry);
       continue;
@@ -86,24 +95,8 @@ export function planDirect({ objects }: Snapshot, patches: Patch[]): DirectPlan 
     }
     if (reason === 'independent_rectangles' && (s.type !== 'rect' || s.parentId !== rootId)) reason = 'layer_properties';
   }
-  return { route: 'browserless', reason, patches, boxes };
-}
-
-// The 2.20 plugin sets x/y on a 100 × 100 box, then resizes with a
-// single-precision matrix. Tiny rounding differences can change PNG bounds.
-function resize({ x, y, width, height }: Geometry) {
-  function axis(origin: number, size: number) {
-    const ratio = size / 100;
-    const scale = Math.fround(ratio);
-    const start = origin * scale + Math.fround(origin * (1 - ratio));
-    // The editor can skip nearly-identity transforms. Reject ambiguous
-    // geometry before submission, including drift outside our readback bounds.
-    if ((size !== 100 && Math.abs(size - 100) < 0.1) ||
-        Math.abs(start - origin) > Math.max(.001, Math.abs(origin) * 1e-6)) return;
-    return { start: start || 0, size: 100 * scale };
-  }
-  const h = axis(x, width), v = axis(y, height);
-  if (h && v) return { x: h.start, y: v.start, width: h.size, height: v.size };
+  const flex = new Set(lines.keys());
+  return { route: 'browserless', reason: flex.size ? 'new_flex_boards' : reason, patches, boxes, flex };
 }
 
 const matrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
@@ -136,6 +129,7 @@ function addBox(plan: DirectPlan, p: Patch, ids: IdMap) {
   Object.assign(change.obj, {
     parentId, frameId: parentId,
     ...(c.kind === 'frame' && { type: 'frame', shapes: [], hideFillOnExport: false }),
+    ...(c.direction && flexFields(c.direction, p)),
     ...(c.parentId && { constraintsH: 'left', constraintsV: 'top' }),
   });
   return change;
@@ -144,17 +138,22 @@ function addBox(plan: DirectPlan, p: Patch, ids: IdMap) {
 export function directChanges(plan: Plan) {
   if (plan.route !== 'browserless') throw new Error('Expected direct plan');
   const tempIdToRealId: IdMap = {};
-  const changes = plan.patches.map<Change>(p => {
+  const changes: Change[] = [], flexChildren: Change[] = [];
+  for (const p of plan.patches) {
     if (p.create) {
       tempIdToRealId[p.id] = randomUUID();
-      return addBox(plan, p, tempIdToRealId);
+      const target = p.create.parentId && plan.flex.has(p.create.parentId) ? flexChildren : changes;
+      target.push(addBox(plan, p, tempIdToRealId));
+      continue;
     }
     const change: Change = { type: 'mod-obj', id: p.id, operations: [] };
     if (p.name !== undefined) change.operations.push({ type: 'set', attr: 'name', val: p.name });
     if (p.color) change.operations.push({ type: 'set', attr: 'fills', val: fills(p.color) });
-    return change;
-  });
-  return { changes, tempIdToRealId };
+    changes.push(change);
+  }
+  // Forward Flex shows the first-created child first, but stores it last.
+  // All parents must exist before their children. Result IDs keep request order.
+  return { changes: changes.concat(flexChildren.reverse()), tempIdToRealId };
 }
 
 // Only the requested fields can change. Include each affected parent once so
@@ -179,6 +178,7 @@ export function matchesDirectEdit(before: Snapshot, after: Snapshot, plan: Direc
   }
   for (const [id, children] of appended) {
     const parent = expected.get(id) ?? before.objects[id];
+    if (parent.layout === 'flex') children.reverse();
     expected.set(id, { ...parent, shapes: [...(parent.shapes as string[] ?? []), ...children] });
   }
   for (const [id, shape] of expected) {

@@ -377,3 +377,55 @@ test('fixed placement rejects ambiguous resize and dependent existing boards bef
     assert.equal(plan([{ ...panel, ...bad }, child]).route, 'browser');
   assert.equal(plan([{ ...panel, width: 100, height: 100 }]).route, 'browserless');
 });
+
+test('fresh row and column place children in forward order while persisting each paint stack in reverse', () => {
+  const row = { ...panel, tempId: '$row', width: 260, height: 64, direction: 'row' };
+  const col = { ...panel, tempId: '$col', direction: 'column' };
+  const gap = { type: 'set_flex_gap', id: '$row', columnGap: 3 };
+  const batch = plan([row, gap, { ...create, parentId: '$row' }, col,
+    { ...create, parentId: '$col', tempId: '$a' }, { ...create, parentId: '$row', tempId: '$second' },
+    { ...create, parentId: '$col', tempId: '$b' }, { ...gap, columnGap: 12 }, { ...gap, id: '$col', rowGap: 9 }]);
+  assert.equal(batch.reason, 'new_flex_boards');
+  const { after, ids } = simulateAdds(before, batch);
+  const { $row, $col, $chip, $second, $a, $b } = ids;
+  assert.deepEqual(verifyBatch(before, after, batch, ids), [$row, $chip, $col, $a, $second, $b]);
+  assert.deepEqual(after.objects[$row].shapes, [$second, $chip]);
+  assert.deepEqual(after.objects[$col].shapes, [$b, $a]);
+  assert.deepEqual(after.objects[$row].layoutGap, { columnGap: 12, rowGap: 0 });
+  for (const [key, x, y] of [[$chip, 720, 90], [$second, 812, 90], [$a, 720, 90], [$b, 720, 119]] as const) {
+    const obj = after.objects[key];
+    assert(Math.abs(Number(obj.x) - x) < .001 && Math.abs(Number(obj.y) - y) < .001);
+    assert.deepEqual((obj.points as object[])[0], { x: obj.x, y: obj.y });
+  }
+  for (const [key, diff] of [[$row, { shapes: [$chip, $second] }], [$col, { layoutPadding: {} }],
+    [$chip, { x: 722 }], [$b, { y: 90 }], [$b, { points: [] }]] as const) {
+    const bad = structuredClone(after);
+    Object.assign(bad.objects[key], diff);
+    assert.throws(() => verifyBatch(before, bad, batch, ids), { code: 'SAVE_UNCONFIRMED' });
+  }
+  const empty = plan([row]);
+  const saved = simulateAdds(before, empty);
+  assert.deepEqual(saved.after.objects[saved.ids.$row].layoutGap, { rowGap: 0, columnGap: 0 });
+  verifyBatch(before, saved.after, empty, saved.ids);
+});
+
+test('Flex refuses overflow, large translations, existing layout writes and mixed unsupported children', () => {
+  const row = { ...panel, direction: 'row' };
+  for (const ops of [[row, child, { ...child, tempId: '$second' }], [row, { ...child, height: 600 }],
+    [{ ...row, x: 5000 }, child], [row, { ...child, x: -5000 }], [row, { ...child, x: -3700 }],
+    [row, { ...child, parentId: board }], [row, { type: 'set_flex_gap', id: board, columnGap: 3 }],
+    [row, { type: 'create_text', tempId: '$text', name: 'Title', x: 1, y: 2, text: 'T', fontSize: 20, parentId: '$panel' }]]) {
+    const file = propertyPage(), batch = parse(ops);
+    assert.equal(planBatch(batch, file, false, false).route, 'browser');
+    assert.throws(() => planBatch({ ...batch, mode: 'browserless' }, file, false, false), { code: 'BROWSER_REQUIRED' });
+  }
+});
+
+test('a distant column falls back before accumulated float rounding can exceed the readback tolerance', () => {
+  const col = { ...panel, x: 1600, y: -3420, width: 160, height: 610, direction: 'column' };
+  const cells = Array.from({ length: 12 }, (_, i) => ({ ...child, tempId: '$r' + i,
+    x: 0, y: 530, width: 16 + (i % 6) * 4, height: 16 + (i % 5) * 6 }));
+  const gap = { type: 'set_flex_gap', id: '$panel', rowGap: 4 };
+  assert.equal(plan([col, gap, ...cells]).route, 'browser');
+  assert.equal(plan([{ ...col, y: -950 }, gap, ...cells.map(c => ({ ...c, y: 0 }))]).route, 'browserless');
+});

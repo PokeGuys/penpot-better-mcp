@@ -28,7 +28,16 @@ export async function checkBoards(createFile: () => Promise<TestFile>, call: Cal
     x: 720, y: 90, width: 96, height: 580 };
   const child = { type: 'create_rectangle', tempId: '$first', parentId: '$fixed', name: 'Top',
     x: 708.5, y: 94, width: 58.25, height: 40, color: '#1144bb' };
-  const operations = [panel, child, { ...child, tempId: '$second', x: 740, y: 116, color: '#cb4372' }];
+  const flex = (direction: 'row' | 'column', x: number) => {
+    const tempId = '$' + direction;
+    return [
+      { ...panel, tempId, direction, x, y: 48, width: 260, height: 140 },
+      ...[0, 1, 2].map(i => ({ ...child, tempId: tempId + i, parentId: tempId, x: i, y: 0,
+        width: 48 + i, height: 22 + i, color: i === 1 ? '#cb4372' : '#1144bb' })),
+    ];
+  };
+  const operations = [panel, child, { ...child, tempId: '$second', x: 740, y: 116, color: '#cb4372' },
+    ...flex('row', 18), ...flex('column', 340), { type: 'set_flex_gap', id: '$row', columnGap: 8 }];
   const routes = [];
   for (const mode of ['browserless', 'browser']) {
     const file = await createFile();
@@ -48,7 +57,13 @@ export async function checkBoards(createFile: () => Promise<TestFile>, call: Cal
     if (mode === 'browserless') assert.equal(starts(), start);
     const appended = await saved(file, ids);
     assert.deepEqual(appended.$fixed.shapes, ['$first', '$second', '$last']);
-    const { documentHandle } = data(await call('open_document', { url }));
+    for (const key of ['$row', '$column'])
+      assert.deepEqual(appended[key].shapes, [key + 2, key + 1, key + 0]);
+    const gaps = [{ type: 'set_flex_gap', id: ids.$row, columnGap: 11 },
+      { type: 'set_flex_gap', id: ids.$column, rowGap: 9 }];
+    const preview = data(await call('apply_changes', { url, operations: gaps, dryRun: true }));
+    assert.equal(preview.reason, 'design_dependencies');
+    let { documentHandle } = data(await call('open_document', { url }));
     const render = async (shapeId: string) => {
       const result = await call('export_shape', { documentHandle, shapeId });
       const image = result.content.find(item => item.type === 'image');
@@ -58,13 +73,28 @@ export async function checkBoards(createFile: () => Promise<TestFile>, call: Cal
     const fixed = await render(ids.$fixed);
     assert.equal(fixed.readUInt32BE(16), 96);
     assert.equal(fixed.readUInt32BE(20), 581); // A 580px resize rounds up in Penpot 2.20.
-    data(await call('close_document', { documentHandle }));
+    const images = [fixed, await render(ids.$row), await render(ids.$column)];
+    const order = data(await call('execute_code', { documentHandle, code:
+      'return penpot.root.children.map(b => b.children.map(item => item.id))' })).result;
+    assert.deepEqual(order, [appended.$fixed.shapes.map((key: string) => ids[key]),
+      ...['$row', '$column'].map(key => [0, 1, 2].map(i => ids[key + i]))]);
     assert.deepEqual(await saved(file, ids), appended);
-    routes.push({ initial, appended, fixed });
+    const reflow = data(await call('apply_changes', { url, operations: gaps, expectedSnapshotId: preview.snapshotId }));
+    assert.equal(reflow.route, 'browser');
+    data(await call('close_document', { documentHandle }));
+    const edited = await saved(file, ids);
+    assert(Math.abs(edited.$row1.x - edited.$row0.x - edited.$row0.width - 11) < .001);
+    assert(Math.abs(edited.$column1.y - edited.$column0.y - edited.$column0.height - 9) < .001);
+    documentHandle = data(await call('open_document', { url })).documentHandle;
+    images.push(await render(ids.$row), await render(ids.$column));
+    data(await call('close_document', { documentHandle }));
+    assert.deepEqual(await saved(file, ids), edited);
+    routes.push({ initial, appended, edited, images });
   }
   const [direct, plugin] = routes;
   compare(direct.initial, plugin.initial);
   compare(direct.appended, plugin.appended);
-  assert(direct.fixed.equals(plugin.fixed), 'Reopened fixed board PNG differs');
-  console.log('PASS direct and plugin boards agree on saved geometry, paint order, clipping and reopened PNG');
+  compare(direct.edited, plugin.edited);
+  direct.images.forEach((png, i) => assert(png.equals(plugin.images[i]), 'Reopened PNG differs at ' + i));
+  console.log('PASS direct and plugin boards agree on geometry, order, clipping, native Flex reflow and reopened PNGs');
 }
