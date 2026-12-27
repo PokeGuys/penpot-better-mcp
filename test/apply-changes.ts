@@ -179,6 +179,30 @@ try {
   assert.equal(Math.round(row[ids.$copy].x - row[ids.$label].x - row[ids.$label].width), 16);
   assert.equal(rowGap, 12);
   assert.equal(row[ids.$title].y, 620);
+
+  const properties = [
+    { type: 'rename', id: ids.$title, name: 'Heading' },
+    { type: 'set_fill', id: ids.$col, color: '#ffeedd' },
+    { type: 'set_fill', id: ids.$bottom, color: '#cc4422' },
+  ];
+  const reopened = data(await call(0, 'open_document', { url: link }));
+  assert.equal(data(await call(1, 'apply_changes', { url: link, operations: properties, dryRun: true })).reason, 'active_editor');
+  data(await call(0, 'close_document', { documentHandle: reopened.documentHandle }));
+  const previous = starts();
+  for (const id of [parts.main, parts.copy, parts.source, ids.$copy]) {
+    assert.equal(data(await batch([...properties, { type: 'rename', id, name: 'Test' }],
+      { dryRun: true })).route, 'browser');
+  }
+  const ready = data(await batch(properties, { dryRun: true }));
+  assert.equal(ready.reason, 'layer_properties');
+  const updatedProperties = data(await batch(properties, { mode: 'browserless', expectedSnapshotId: ready.snapshotId }));
+  assert.equal(updatedProperties.route, 'browserless');
+  const expected = structuredClone(row);
+  expected[ids.$title].name = 'Heading';
+  expected[ids.$col].fills = [{ fillColor: '#ffeedd', fillOpacity: 1 }];
+  expected[ids.$bottom].fills = [{ fillColor: '#cc4422', fillOpacity: 1 }];
+  assert.deepEqual((await design.read()).objects, expected);
+  assert.equal(starts(), previous);
   assert.equal((await gateway.pendingReviews()).count, 0);
   assert.deepEqual(await readdir(recoveryDir), []);
   console.log('PASS forced browser, live editor guard, mixed layout, typography and instance synchronization');

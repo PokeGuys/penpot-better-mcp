@@ -219,3 +219,80 @@ test('batch references require an earlier board and a local main component, with
   file.objects[board].componentFile = randomUUID();
   assert.throws(() => planBatch(parse([instance]), file, false, false), { code: 'INVALID_CHANGE' });
 });
+
+function propertyPage() {
+  const state = structuredClone(before);
+  const paint = [{ fillColor: '#123456', fillOpacity: 1 }];
+  state.objects[rootId].shapes = [board];
+  state.objects[board] = { id: board, type: 'frame', name: 'Row', fills: paint, parentId: rootId,
+    frameId: rootId, shapes: [text, id], layout: 'flex', layoutGap: { columnGap: 8, rowGap: 0 } };
+  state.objects[id] = { id, name: 'Icon', type: 'circle', fills: paint, parentId: board,
+    frameId: board, constraintsH: 'left', constraintsV: 'top', x: 12, y: 4 };
+  state.objects[text] = { id: text, type: 'text', name: 'Caption', parentId: board, frameId: board,
+    positionData: [{ text: 'Content', width: 50 }] };
+  return state;
+}
+
+const paint = { type: 'set_fill', id, color: '#55BB22' };
+const properties = parse([rename, paint, { ...rename, id: text }, { ...paint, id: board }, { ...rename, name: 'Icon 2' }]);
+
+test('property edits preserve geometry, text data, sibling order and all unrequested fields', () => {
+  const initial = propertyPage();
+  const batch = planBatch(properties, initial, false, false);
+  assert.equal(batch.route, 'browserless');
+  assert.equal(batch.reason, 'layer_properties');
+  const { changes } = directChanges(batch);
+  assert.equal(changes.length, 3);
+  const after = structuredClone(initial);
+  after.revn++;
+  for (const item of changes) {
+    assert(item.type === 'mod-obj');
+    for (const op of item.operations) after.objects[item.id][op.attr] = op.val;
+  }
+  assert.equal(after.objects[id].name, 'Icon 2');
+  assert.equal(after.objects[text].name, rename.name);
+  assert.deepEqual(after.objects[board].fills, [{ fillColor: '#55bb22', fillOpacity: 1 }]);
+  assert.deepEqual(verifyBatch(initial, after, batch, {}), [id, text, board]);
+  for (const [key, change] of [[board, { shapes: [id, text] }], [board, { layout: 'grid' }], [id, { x: 9 }],
+    [id, { fills: [{ fillColor: '#55bb22', fillOpacity: 1, fillColorRefId: id }] }],
+    [text, { positionData: [] }], [rootId, { shapes: [] }]] as const) {
+    const damaged = structuredClone(after);
+    Object.assign(damaged.objects[key], change);
+    assert.throws(() => verifyBatch(initial, damaged, batch, {}), { code: 'SAVE_UNCONFIRMED' });
+  }
+});
+
+test('direct property updates require a verified root or one ordinary board and a plain paint', () => {
+  for (const layout of [undefined, 'flex']) for (const type of ['rect', 'path', 'circle']) {
+    const state = propertyPage();
+    state.objects[board].layout = layout;
+    state.objects[id].type = type;
+    assert.equal(planBatch(properties, state, false, false).route, 'browserless');
+    state.objects[id].parentId = state.objects[id].frameId = rootId;
+    state.objects[id].constraintsH = state.objects[id].constraintsV = undefined;
+    state.objects[board].shapes = [text];
+    state.objects[rootId].shapes = [board, id];
+    assert.equal(planBatch(properties, state, false, false).route, 'browserless');
+  }
+  const fallback = (key: string, extra: object) => {
+    const state = propertyPage();
+    Object.assign(state.objects[key], extra);
+    const children = parse([paint, { ...rename, id: text }]);
+    assert.equal(planBatch(children, state, false, false).route, 'browser');
+    assert.throws(() => planBatch({ ...children, mode: 'browserless' }, state, false, false),
+      { code: 'BROWSER_REQUIRED', outcomeUnknown: false });
+  };
+  for (const key of [id, board]) {
+    for (const field of ['componentId', 'componentFile', 'mainInstance', 'shapeRef', 'componentRoot', 'appliedTokens',
+      'remoteSynced', 'touched', 'maskedGroup', 'variantId', 'variantContainer', 'flipX', 'rotation'])
+      fallback(key, { [field]: true });
+  }
+  for (const extra of [{ type: 'group' }, { layout: 'grid' }, { parentId: id }, { blocked: true },
+    { shapes: [id] }, { shapes: [id, id, text] }]) fallback(board, extra);
+  for (const fills of [[], [{ fillColor: '#123456', fillColorRefId: board }], [{ fillImage: {} }],
+    [{ fillColorGradient: {} }], [{ fillColor: '#123456' }, { fillColor: '#123456' }]]) fallback(id, { fills });
+  fallback(rootId, { shapes: [] });
+  fallback(id, { frameId: rootId });
+  for (const edit of [{ type: 'set_text', id: text, text: 'Other' }, { type: 'set_flex_gap', id: board, columnGap: 1 }])
+    assert.equal(planBatch(parse([...properties.operations, edit]), propertyPage(), false, false).route, 'browser');
+});

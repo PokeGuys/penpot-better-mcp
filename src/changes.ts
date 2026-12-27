@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { DocumentTarget } from './document.js';
 import { GatewayError } from './errors.js';
+import { directReason, matchesDirectEdit, rootId, type Change } from './direct-changes.js';
 
-export const rootId = '00000000-0000-0000-0000-000000000000';
+export { directChanges, rectangle, rootId, type Change } from './direct-changes.js';
+export type IdMap = Record<string, string>;
 const uuid = z.string().uuid().toLowerCase();
 const temporary = z.string().regex(/^\$[A-Za-z][A-Za-z0-9_-]{0,63}$/);
 const id = z.union([uuid, temporary]);
@@ -36,7 +37,7 @@ export const batchSchema = z.strictObject({
 });
 export type Batch = z.output<typeof batchSchema>;
 export type BatchInput = z.input<typeof batchSchema>;
-type Shape = Record<string, unknown>;
+export type Shape = Record<string, unknown>;
 export interface Snapshot {
   snapshotId: string;
   fileId: string;
@@ -52,8 +53,7 @@ export interface ChangeStore {
   submit(before: Snapshot, changes: Change[]): Promise<void>;
 }
 
-type Geometry = { x: number; y: number; width: number; height: number };
-interface Patch {
+export interface Patch {
   id: string;
   create?: { x: number; y: number; parentId?: string } & (
     | { kind: 'rect' | 'frame'; width: number; height: number; direction?: 'row' | 'column' }
@@ -81,16 +81,9 @@ function invalid(index: number, message: string): never {
   throw new GatewayError('INVALID_CHANGE', message, false, { operationIndex: index });
 }
 
-// Keep direct writes to the geometry and fields validated by the 2.20 study.
-function independent(s: Shape, root: Shape) {
-  return s.type === 'rect' && s.parentId === rootId && s.frameId === rootId && !root.layout &&
-    !s.rotation && !s.flipX && !s.flipY && !s.componentId && !s.shapeRef && !s.componentRoot &&
-    !s.mainInstance && !s.appliedTokens && !s.layoutItemAbsolute && !s.constraintsH && !s.constraintsV;
-}
-
 export function planBatch(batch: Batch, before: Snapshot, browserOnly: boolean, liveEditor: boolean): Plan {
   if (batch.expectedSnapshotId && batch.expectedSnapshotId !== before.snapshotId) throw conflict();
-  let reason = browserOnly ? 'server_policy' : batch.mode === 'browser' ? 'requested' :
+  const reason = browserOnly ? 'server_policy' : batch.mode === 'browser' ? 'requested' :
     liveEditor ? 'active_editor' : before.version !== 67 ? 'file_format' : '';
   const patches = new Map<string, Patch>();
   const root = before.objects[rootId];
@@ -107,7 +100,6 @@ export function planBatch(batch: Batch, before: Snapshot, browserOnly: boolean, 
              parent.parentId !== rootId || parent.blocked || parent.componentId || parent.shapeRef || parent.layout === 'grid'))
           invalid(index, 'Choose an unlocked top-level board outside a component or a board created earlier in this batch.');
       }
-      if (op.type !== 'create_rectangle' || parentId) reason ||= 'design_dependencies';
       const patch: Patch = { id: tempId, name: op.name };
       switch (op.type) {
         case 'create_rectangle':
@@ -140,7 +132,6 @@ export function planBatch(batch: Batch, before: Snapshot, browserOnly: boolean, 
       if (id.startsWith('$')) invalid(index, 'Create the temporary object before referencing it.');
       if (shape?.id !== id) invalid(index, 'Target not found on this page.');
       if (shape.blocked) invalid(index, 'The target is locked.');
-      if (!independent(shape, root)) reason ||= 'design_dependencies';
     }
     const kind = patch.create?.kind ?? shape.type;
     switch (op.type) {
@@ -165,46 +156,14 @@ export function planBatch(batch: Batch, before: Snapshot, browserOnly: boolean, 
     }
     patches.set(id, patch);
   }
-  if (reason && batch.mode === 'browserless') throw new GatewayError('BROWSER_REQUIRED',
-    'This batch needs the official plugin. No changes were submitted.', false, { reason });
-  return { route: reason ? 'browser' : 'browserless', reason: reason || 'independent_rectangles', patches: [...patches.values()] };
-}
-
-const matrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
-const fills = (fillColor: string) => [{ fillColor, fillOpacity: 1 }];
-export function rectangle(id: string, name: string, color: string, { x, y, width, height }: Geometry) {
-  return {
-    type: 'add-obj' as const, id, parentId: rootId, frameId: rootId,
-    obj: {
-      id, name, parentId: rootId, frameId: rootId, type: 'rect', x, y, width, height,
-      rotation: 0, transform: matrix, transformInverse: matrix,
-      points: [{ x, y }, { x: x + width, y }, { x: x + width, y: y + height }, { x, y: y + height }],
-      selrect: { x, y, width, height, x1: x, y1: y, x2: x + width, y2: y + height },
-      r1: 0, r2: 0, r3: 0, r4: 0, proportion: 1, proportionLock: false, fills: fills(color), strokes: [],
-    },
-  };
-}
-
-export type Change = ReturnType<typeof rectangle> | {
-  type: 'mod-obj'; id: string; operations: { type: 'set'; attr: 'name' | 'fills'; val: unknown }[];
-};
-export type IdMap = Record<string, string>;
-
-export function directChanges(plan: Plan) {
-  if (plan.route !== 'browserless') throw new Error('Expected direct plan');
-  const tempIdToRealId: IdMap = {};
-  const changes = plan.patches.map<Change>(p => {
-    if (p.create) {
-      if (p.create.kind !== 'rect' || p.create.parentId) throw new Error('Expected an independent rectangle');
-      const id = tempIdToRealId[p.id] = randomUUID();
-      return rectangle(id, p.name!, p.color!, p.create);
-    }
-    const change: Change = { type: 'mod-obj', id: p.id, operations: [] };
-    if (p.name !== undefined) change.operations.push({ type: 'set', attr: 'name', val: p.name });
-    if (p.color) change.operations.push({ type: 'set', attr: 'fills', val: fills(p.color) });
-    return change;
-  });
-  return { changes, tempIdToRealId };
+  // Only the final values of coalesced operations determine eligibility.
+  const items = [...patches.values()];
+  const direct = !reason && directReason(before, items);
+  if (direct) return { route: 'browserless', reason: direct, patches: items };
+  const fallback = reason || 'design_dependencies';
+  if (batch.mode === 'browserless') throw new GatewayError('BROWSER_REQUIRED',
+    'This batch needs the official plugin. No changes were submitted.', false, { reason: fallback });
+  return { route: 'browser', reason: fallback, patches: items };
 }
 
 // User strings are data. Resolve and check all existing targets before the first setter.
@@ -330,5 +289,6 @@ export function verifyBatch(before: Snapshot, after: Snapshot, plan: Plan, ids: 
     if (children.length && (!Array.isArray(stored) || stored.length !== children.length ||
         !children.every((child, i) => stored[children.length - 1 - i] === child))) throw unconfirmed();
   }
+  if (plan.route === 'browserless' && !matchesDirectEdit(before, after, plan.patches, ids)) throw unconfirmed();
   return [...result];
 }
