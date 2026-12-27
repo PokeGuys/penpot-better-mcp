@@ -1,3 +1,4 @@
+import { launchChromium } from './trust.js';
 import { siteUrl } from './site.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
@@ -58,7 +59,8 @@ export class HeadlessAdapter implements DesignAdapter {
   private readonly sockets = new Set<WebSocket>();
   private readonly files = new Map<string, FileState>();
   private readonly bindings = new WeakMap<DocumentTarget, Binding>();
-  constructor(private readonly config: Config, private readonly diagnostics = new Diagnostics()) {}
+  constructor(private readonly config: Config, private readonly diagnostics = new Diagnostics(),
+    private readonly roots: string[] = []) {}
 
   private get page() { return this.editor?.page; }
   get hasResources() { return !!(this.browser || this.context || this.client || this.sockets.size); }
@@ -179,12 +181,11 @@ export class HeadlessAdapter implements DesignAdapter {
     const info = await stat(this.config.storageState).catch(() => null);
     if (!info || !info.isFile()) throw new GatewayError('AUTH_REQUIRED', 'Run ./setup login for a managed server, or renew the manual Penpot login.');
     if (process.platform !== 'win32' && (info.mode & 0o077)) throw new GatewayError('INSECURE_SESSION', 'Set the session file permissions to 0600.');
-    const { chromium } = await import('playwright');
-    const browser = await chromium.launch({ headless: true,
+    const browser = await launchChromium({ headless: true,
       // The gateway drains accepted operations before closing browsers. The
       // Playwright defaults would close them immediately on these signals.
       handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
-      args: ['--disable-background-timer-throttling', '--disable-renderer-backgrounding'] });
+      args: ['--disable-background-timer-throttling', '--disable-renderer-backgrounding'] }, this.roots);
     try {
       const context = await browser.newContext({ storageState: this.config.storageState, locale: 'en-US', viewport: { width: 1440, height: 1000 } });
       await this.routeMcp(context);

@@ -1,3 +1,4 @@
+import { configureTrust } from './trust.js';
 import { startControl } from './control.js';
 import { RecoveryJournal } from './recovery.js';
 import { managedAccess } from './access.js';
@@ -18,8 +19,9 @@ import { BackendReader } from './backend-reader.js';
 async function main() {
   if (!process.env.PLAYWRIGHT_BROWSERS_PATH && existsSync('.runtime/browsers')) process.env.PLAYWRIGHT_BROWSERS_PATH = resolve('.runtime/browsers');
   const config = loadConfig();
+  const roots = await configureTrust();
   const diagnostics = new Diagnostics(config.diagnostics ? record => console.error(JSON.stringify(record)) : undefined);
-  const gateway = new Gateway(() => new HeadlessAdapter(config, diagnostics), config.baseUrl, config.idleMs, diagnostics, config.maxWorkers, new BackendReader(config, diagnostics),
+  const gateway = new Gateway(() => new HeadlessAdapter(config, diagnostics, roots), config.baseUrl, config.idleMs, diagnostics, config.maxWorkers, new BackendReader(config, diagnostics),
     new RecoveryJournal(config.baseUrl,process.env.GATEWAY_RECOVERY_DIR || resolve(dirname(config.storageState),'recovery')));
   let closeTransport: () => Promise<void>;
   let mcp: ReturnType<typeof createMcpServer> | undefined;

@@ -14,6 +14,12 @@
 
 **預設唯讀。** 試讀不建立圖形，無須瀏覽器或官方 MCP 服務。此時官方 MCP 顯示 unavailable 屬正常情況。首次要編輯時執行 `./setup enable-edit`，可貼上連結核對檔案與權限。確認站點、帳號與工具名稱後，輸入 EDIT。啟用後可透過官方 Plugin 修改或刪除這個帳號有權管理的其他檔案、專案及團隊。預覽的檔案沒有縮小授權範圍。請先要求 AI 確認頁面與原有內容，再同意具體修改。
 
+## 私有 CA
+
+自架 HTTPS 站點可在首次安裝前用 `mkdir -p -m 700 .state` 建立私人目錄，把管理者提供的 PEM 格式 CA 憑證放入 `.state/penpot-ca.pem`。執行 `PENPOT_CA_FILE=.state/penpot-ca.pem ./setup`，精靈會記住路徑。既有安裝先升級，執行 `./setup stop`，在 `.env` 加入上述設定再執行 `./setup start`。換憑證後請重啟，刪除設定後重啟即可恢復預設信任。
+
+登入工具與 Gateway 會把這些 CA 加入程序信任清單，背景 Chromium 使用獨立的暫存 NSS 資料庫。只加入對這些程序造訪的所有 HTTPS 主機都能信任的 CA。請勿放入站點伺服器憑證或私鑰。登入失敗時檢查憑證鏈、網域和檔案權限。原生部署啟用此選項需 Node 22.19+ 或 24.5+，Linux Chromium 另需 `libnss3-tools`，Docker 映像已備妥。
+
 ## 選擇編輯方式
 
 用 `./setup status` 查看編輯連線的批次模式。預設 `auto` 適合所有 Agent 都連到同一個服務的情況。符合條件的圖層修改、固定畫板和新建簡易 Flex 畫板可免開瀏覽器，詳見[選路限制](agent-guide.zh-TW.md#選擇整批的執行方式)。讓 AI 先以 `dryRun` 預覽，再依確認的文件版本送出。

@@ -72,3 +72,12 @@ docker compose --env-file .env.example -f test/compose.yaml --profile faults dow
 ```
 
 Coverage is limited to the exercised Plugin methods and fixtures. The setup test needs util-linux `script` to run a pseudo-terminal. It binds only to loopback using a temporary host-network configuration. Actual Codex CLI registration is tested separately. There has been no usability study with first-time users or automatic SSO/MFA validation.
+
+## Private CA
+
+The following isolated test creates a temporary HTTPS server and certificates. It checks the login, backend reader and real headless Chromium, including rejection of a mismatched hostname.
+
+```bash
+docker build -t pbm:ca-test .
+docker run --rm --network none --user 1000:1000 --entrypoint node -v "$PWD/test/private-ca.mjs:/app/test/private-ca.mjs:ro" pbm:ca-test test/private-ca.mjs
+```

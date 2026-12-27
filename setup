@@ -118,6 +118,9 @@ else fail "Run ./setup first."; fi
 first=0
 if [[ ! -f .env ]]; then
   first=1
+  if [[ -n "${PENPOT_CA_FILE:-}" && ! "$PENPOT_CA_FILE" =~ ^\.state/[a-zA-Z0-9_.-]+$ ]]; then
+    fail "For first setup use a PEM file inside .state, for example PENPOT_CA_FILE=.state/penpot-ca.pem"
+  fi
   [[ -t 0 && "$action" == init ]] || fail "Start with ./setup in your interactive terminal."
   if [[ -f .state/first-read ]]; then unlink .state/first-read; fi
   say 'Penpot site or workspace URL [https://design.penpot.app]: ' '貼上 Penpot 設計連結或站點網址，直接按 Enter 使用 https://design.penpot.app  '
@@ -145,6 +148,7 @@ if [[ ! -f .env ]]; then
     set -o noclobber
     printf 'COMPOSE_PROJECT_NAME=pbm-%s-%s\nPENPOT_BASE_URL=%s\nGATEWAY_PORT=%s\nGATEWAY_HTTP_URL=http://127.0.0.1:%s/mcp\nLOCAL_UID=%s\nLOCAL_GID=%s\nGATEWAY_ACCESS_FILE=/app/.state/clients.json\nPENPOT_MCP_ROUTING=paired\n' \
       "$(id -u)" "$RANDOM" "$site" "$port" "$port" "$(id -u)" "$(id -g)" >.env
+    if [[ -n "${PENPOT_CA_FILE:-}" ]]; then printf 'PENPOT_CA_FILE=%s\n' "$PENPOT_CA_FILE" >>.env; fi
   )
 fi
 # Never replace a similarly named deployment in another directory.

@@ -11,6 +11,8 @@ RUN npm run build && npm prune --omit=dev --no-audit --no-fund
 # Keep the exact upstream Node, Chromium headless shell, libraries and fonts.
 # Flatten this stage once so unused full browser binaries stay out of releases.
 FROM browsers AS headless
+RUN apt-get update && apt-get install -y --no-install-recommends libnss3-tools \
+    && rm -rf /var/lib/apt/lists/*
 RUN rm -rf /ms-playwright/chromium-* /ms-playwright/firefox-* /ms-playwright/webkit-* \
     && test -d /ms-playwright/chromium_headless_shell-*
 

@@ -72,3 +72,7 @@ docker compose --env-file .env.example -f test/compose.yaml --profile faults dow
 ```
 
 驗收範圍限於這些檔案與實際呼叫的 Plugin API。安裝測試用 util-linux 的 `script` 執行虛擬終端機，臨時設定採主機網路並只監聽 loopback。實際 Codex CLI 註冊另行驗收。尚未進行首次使用者研究或自動 SSO／MFA 驗證。
+
+## 私有 CA
+
+依[隔離測試指令](testing.md#private-ca)建立臨時 HTTPS 站點及憑證，核對登入、後端讀取和真實 Chromium 的信任設定，並驗證網域不符會被拒絕。

@@ -14,6 +14,12 @@ Prepare a Linux machine with Docker Engine and its Compose plugin, Bash, flock a
 
 **New connections start read-only.** Trial reads create no shapes and need neither Chromium nor the official MCP service. The latter may report unavailable before editing is enabled. Run `./setup enable-edit` when needed. Paste an optional link to preview file and page access. Check the site, account and client before typing EDIT. The official plugin can modify or delete any files, projects and teams this account can manage. The preview does not restrict the scope of that permission. Ask the agent to confirm the page and current values before authorizing concrete changes.
 
+## Private certificate authorities
+
+For a self-hosted HTTPS site, place only your administrator's trusted CA certificate(s) in PEM format in `.state/penpot-ca.pem` before setup. Create the private directory with `mkdir -p -m 700 .state`. Run `PENPOT_CA_FILE=.state/penpot-ca.pem ./setup` once. The installer records that path. For an existing installation, upgrade first, run `./setup stop`, add that setting to `.env` and run `./setup start`. Restart after rotation. Remove the setting to restore default trust.
+
+The gateway and login helper add these roots to their process trust. Managed Chromium uses a temporary Linux NSS database. Only install roots you trust for every HTTPS host these processes visit. Do not supply server leaf certificates or keys. Check the chain, hostname and file readability if login fails. Native use of this option requires Node 22.19+ or 24.5+ and Linux `libnss3-tools` for Chromium. The Docker image includes both.
+
 ## Choosing an editing mode
 
 Check `./setup status` for the edit credential's batch mode. The default `auto` assumes every writer uses this gateway. Eligible layer edits, fixed boards and new simple Flex boards can bypass Chromium. Check the [routing limits](agent-guide.md#choose-one-route-for-the-batch). Ask your agent to preview the batch with `dryRun` and use the reviewed version on submission.

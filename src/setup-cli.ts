@@ -1,3 +1,4 @@
+import { configureTrust } from './trust.js';
 import { BackendReader } from './backend-reader.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -85,6 +86,10 @@ async function login(site: string, policy?: Policy, destination = session) {
 
 async function setup() {
   if (action === 'site') return initializeSite();
+  if (['init', 'login', 'adopt', 'switch-account', 'enable-edit'].includes(action)) {
+    hint = message('Check PENPOT_CA_FILE and the PEM certificates.', '請檢查 PENPOT_CA_FILE 和 PEM 憑證。');
+    await configureTrust();
+  }
   const site = siteRoot(process.env.PENPOT_BASE_URL!);
   const name = clientName.parse(input);
   const configPath = dir + 'connections/' + name + '.json';

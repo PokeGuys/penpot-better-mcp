@@ -1,3 +1,4 @@
+import { configureTrust } from './trust.js';
 import { ask, hiddenPassword } from './prompt.js';
 import { stdin, stdout } from 'node:process';
 import { resolve } from 'node:path';
@@ -12,6 +13,7 @@ async function main() {
   const baseUrl = option('--base-url') || process.env.PENPOT_BASE_URL;
   if (!baseUrl) throw new Error('Usage: npm run auth -- --base-url https://your-penpot.example');
   const site = siteRoot(baseUrl);
+  await configureTrust();
   const path = resolve(option('--output') || '.state/session.json');
   const email = await ask(`Penpot: ${site}\nEmail: `);
   let password = await hiddenPassword();
@@ -24,4 +26,4 @@ async function main() {
     stdout.write(`Login succeeded. Session saved with mode 0600: ${path}\nPassword was not saved. Do not commit or share the session file.\n`);
   } finally { password = ''; await context.dispose(); }
 }
-main().catch(() => { console.error('Login did not complete. Check the site URL, network, credentials and password-login policy. No password was saved.'); process.exitCode = 1; });
+main().catch(() => { console.error('Login did not complete. Check the site URL, PENPOT_CA_FILE, network, credentials and password-login policy. No password was saved.'); process.exitCode = 1; });
