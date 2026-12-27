@@ -30,17 +30,23 @@ We tested both routes through the same gateway on local Penpot and official MCP 
 
 ### Boards and layers in hybrid mode
 
-The write timings above cover independent root rectangles. The table below compares the previous gateway (`44f6520`) running the same tasks via the official plugin with the new direct routes. Values are median milliseconds per batch. Cold trials include opening the file.
+The first table covers writes to independent root rectangles. For boards and layers, we compared the previous gateway (`44f6520`) in Browser mode with the new Browserless routes. A batch of 126 renames and 115 fill changes went from **7.70 s to 51.49 ms**.
 
-| Task | Trials per route | Previous Browser | Browserless |
-|---|---:|---:|---:|
-| Recolor 100 layers on a fixed board | 12 | 3,657.73 | **49.97** |
-| Retrieve one original PNG fill, warm | 20 | 422.22 | **8.37** |
-| Create a fixed board and 100 rectangles, cold | 3 | 5,309.64 | **55.12** |
-| Append 10 rectangles to an existing fixed board | 12 | 276.00 | **48.73** |
-| Create a row, a column and 32 rectangles, cold | 3 | 7,467.62 | **33.15** |
+![Browserless speedup over the previous Browser mode for seven tasks. Mixed edits across 126 layers were 149.58× as fast. Creating two Flex boards from a cold start was 225.27× as fast.](docs/assets/hybrid-speedup.svg)
 
-Browser mode also gained faster lookups. A separate run recoloring 100 layers took 254.20 ms in the updated Browser mode and 49.31 ms directly. Existing Flex reflow, text content, component propagation and rendering still use the plugin. Choose Browser for live collaboration. [Full timings and correctness checks](docs/performance.md#hybrid-routing-and-correctness)
+| Task | Trials per route | Previous Browser (ms) | Browserless (ms) | Speedup |
+|---|---:|---:|---:|---:|
+| Create a Flex row, a column and 32 rectangles, cold | 3 | 7,467.62 | 33.15 | **225.27×** |
+| Batch renames and fill changes across 126 layers | 12 | 7,701.68 | 51.49 | **149.58×** |
+| Create a fixed board and 100 rectangles, cold | 3 | 5,309.64 | 55.12 | **96.33×** |
+| Rename 100 layers on a fixed board | 12 | 3,606.43 | 46.40 | **77.72×** |
+| Recolor 100 layers on a fixed board | 12 | 3,657.73 | 49.97 | **73.20×** |
+| Retrieve one original PNG fill, warm | 20 | 422.22 | 8.37 | **50.44×** |
+| Append 10 rectangles to an existing fixed board | 12 | 276.00 | 48.73 | **5.66×** |
+
+Times are medians. Cold Browser trials include opening the editor. In a separate warm test with the **updated Browser** lookup, recoloring 100 layers took 254.20 ms in Browser mode and 49.31 ms in Browserless mode (**5.16×**).
+
+Existing Flex reflow, text content, component propagation and rendering still use the plugin. Choose Browser for live collaboration. [Full timings and correctness checks](docs/performance.md#hybrid-routing-and-correctness)
 
 ## First run on Linux
 

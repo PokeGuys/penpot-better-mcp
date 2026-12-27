@@ -2,7 +2,7 @@
 
 [English](performance.md) · **繁體中文** · [首頁](../README.zh-TW.md)
 
-README 的圖表和表格比較 Better MCP（讀取 `c603677`、寫入 `66a8cd0`）的兩種執行方式。測試使用本機 Docker 的 Penpot 與官方 MCP 2.20.0。瀏覽器路徑在受管 Chromium 執行官方 Plugin API，直接路徑向 Penpot 讀取已儲存資料或提交支援的修改。兩邊都已登入、服務已啟動，時間不含 AI 推理。加速比以外掛耗時除以直接讀寫耗時，最後才四捨五入顯示。
+README 的第一張圖和第一份表格比較 Better MCP（讀取 `c603677`、寫入 `66a8cd0`）的兩種執行方式。測試使用本機 Docker 的 Penpot 與官方 MCP 2.20.0。瀏覽器路徑在受管 Chromium 執行官方 Plugin API，直接路徑向 Penpot 讀取已儲存資料或提交支援的修改。兩邊都已登入、服務已啟動，時間不含 AI 推理。加速比以外掛耗時除以直接讀寫耗時，最後才四捨五入顯示。
 
 ## 已儲存內容與即時編輯器
 

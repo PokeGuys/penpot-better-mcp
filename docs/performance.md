@@ -2,7 +2,7 @@
 
 **English** · [繁體中文](performance.zh-TW.md) · [README](../README.md)
 
-The README chart and table compare two routes through Better MCP (reads on `c603677`, writes on `66a8cd0`) on a local Docker installation of Penpot and official MCP 2.20.0. The browser route uses the official Plugin API in managed Chromium. The direct route reads saved data or submits supported changes to Penpot. Both start signed in with services running. Timings exclude AI inference. We divide plugin time by direct time before rounding for display.
+The first README chart and table compare two routes through Better MCP (reads on `c603677`, writes on `66a8cd0`) on a local Docker installation of Penpot and official MCP 2.20.0. The browser route uses the official Plugin API in managed Chromium. The direct route reads saved data or submits supported changes to Penpot. Both start signed in with services running. Timings exclude AI inference. We divide plugin time by direct time before rounding for display.
 
 ## Saved reads and live editor scans
 
