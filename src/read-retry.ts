@@ -5,6 +5,19 @@ import { GatewayError } from './errors.js';
 // Only scoped to saved reads. Never cancel a shared login or a write's verification.
 export const readSignal = new AsyncLocalStorage<AbortSignal>();
 
+// Leave shared work (a login check or earlier admitted operations) running.
+// Only the caller waiting to start its own operation can be cancelled here.
+export async function waitForShared<T>(signal: AbortSignal | undefined, start: () => Promise<T>): Promise<T> {
+  if (!signal) return start();
+  const cancelled = () => new GatewayError('CANCELLED', 'Request cancelled before dispatch.');
+  if (signal.aborted) throw cancelled();
+  let abort!: () => void;
+  const stopped = new Promise<never>((_, reject) => { abort = () => reject(cancelled()); });
+  signal.addEventListener('abort', abort, { once: true });
+  try { return await Promise.race([start(), stopped]); }
+  finally { signal.removeEventListener('abort', abort); }
+}
+
 export class TemporaryReadFailure extends GatewayError {
   constructor(readonly retryAfter?: string | null) {
     super('BACKEND_UNAVAILABLE', 'Penpot is temporarily unavailable. Try reading again later.');

@@ -2,7 +2,7 @@ import { WorkerPool } from '../src/worker-pool.js';
 import {clientContext, currentClient} from '../src/access.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import type { DesignAdapter } from '../src/adapter.js';
 import { Gateway } from '../src/gateway.js';
 import { GatewayError } from '../src/errors.js';
@@ -14,6 +14,36 @@ const id = (i: number) => `abcdefab-1111-4111-8111-${String(i).padStart(12, '0')
 const url = (i: number) => `${base}/#/workspace?team-id=${id(0)}&file-id=${id(i)}&page-id=${id(9)}`;
 const ok = {content: [{type: 'text' as const, text: '{}'}]};
 function gate() { let resolve!: () => void; const promise = new Promise<void>(r => { resolve = r; }); return {promise, resolve}; }
+
+test('cancelling a queued create_file frees management access without stopping an earlier request', async () => {
+  const started = gate(), release = gate();
+  let calls = 0, creates = 0;
+  const g = new Gateway(() => assert.fail('unexpected browser'), base, 60000, undefined, 1, {
+    clear() {}, read: async () => ok,
+    list: async () => {
+      if (++calls === 1) { started.resolve(); await release.promise; }
+      return ok;
+    },
+    createFile: async () => { creates++; return ok; },
+  });
+  const earlier = g.list!();
+  await started.promise;
+  const controller = new AbortController();
+  const creating = g.createFile!({ teamId: id(1), projectId: id(2), name: 'Test' }, controller.signal);
+  const cancelled = assert.rejects(creating, { code: 'CANCELLED' });
+  try {
+    await assert.rejects(g.list!(), { code: 'BUSY' });
+    controller.abort();
+    await Promise.race([cancelled, nextTurn().then(() => assert.fail('still blocking all callers'))]);
+    await g.list!();
+    assert.equal(creates, 0);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([earlier, cancelled]);
+    await g.shutdown();
+  }
+});
+
 function fixture(limit = 2, idleMs = 600_000) {
   const live = new Set<string>(), adapters = new Map<string, DesignAdapter>();
   const counts = new Map<string, number>(), generations = new Map<string, number>(), executions: string[] = [];

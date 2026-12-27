@@ -9,7 +9,7 @@ import type { DocumentTarget } from './document.js';
 import { Diagnostics } from './diagnostics.js';
 import { rootId, unconfirmed, type ChangeStore, type Change, type Snapshot } from './changes.js';
 import { GatewayError } from './errors.js';
-import { readSignal, retryRead, temporaryStatus, TemporaryReadFailure } from './read-retry.js';
+import { readSignal, retryRead, temporaryStatus, TemporaryReadFailure, waitForShared } from './read-retry.js';
 import { checkPng, invalidImage } from './png.js';
 
 export const readOptionsSchema = z.object({
@@ -211,7 +211,9 @@ export class BackendReader implements SavedDocumentReader {
   }
   private async cookieHeader(url: URL): Promise<string> {
     if (readSignal.getStore()?.aborted) throw new GatewayError('CANCELLED', 'Read cancelled.');
-    const cookies: Cookie[] = this.login ? (await this.login.ensure()).state.cookies : await this.sessionCookies();
+    const cookies: Cookie[] = this.login
+      ? (await waitForShared(readSignal.getStore(), () => this.login!.ensure())).state.cookies
+      : await this.sessionCookies();
     return this.matchCookies(url, cookies);
   }
   private async sessionCookies(): Promise<Cookie[]> {
@@ -389,7 +391,7 @@ export class BackendReader implements SavedDocumentReader {
 
   get automaticLogin() { return !!this.login; }
   async checkLogin(): Promise<void> {
-    if (this.login) { await this.login.ensure(); return; }
+    if (this.login) { await waitForShared(readSignal.getStore(), () => this.login!.ensure()); return; }
     await this.bounded(() => this.request('get-profile', {}, ({ raw }) => {
       const user = parseJson(raw);
       if (!object(user) || !identifier.safeParse(user.id).success || !user.email || user.id === rootId)
@@ -476,20 +478,23 @@ export class BackendReader implements SavedDocumentReader {
     if (!parsed.success) throw new GatewayError('INVALID_FILE', 'Specify a team, project and file name (1–250 characters).');
     const { teamId, projectId, name, dryRun } = parsed.data;
     return this.bounded(() => this.diagnostics.span('backendMs', async () => {
-      const projectName = await this.request('get-project', { id: projectId }, ({ raw }) => {
+      // Limit client cancellation to preflight. Once submitted, finish readback
+      // even if the caller disconnects while Penpot is creating the file.
+      const preflight = <T>(read: () => Promise<T>) => signal ? readSignal.run(signal, read) : read();
+      const projectName = await preflight(() => this.request('get-project', { id: projectId }, ({ raw }) => {
         const p = parseJson(raw);
         if (!object(p) || p.id !== projectId || p.teamId !== teamId || p.deletedAt || typeof p.name !== 'string')
           throw new GatewayError('PROJECT_MISMATCH', 'Check the team and active project with list_documents. No file was created.');
         return p.name;
-      });
+      }));
       const destination = { teamId, projectId, projectName, name };
       if (dryRun) {
-        const files = await this.request('get-project-files', { projectId }, activeEntries);
+        const files = await preflight(() => this.request('get-project-files', { projectId }, activeEntries));
         const sameNameCount = files.filter(f => f.projectId === projectId && f.name === name).length;
         return outputJson({ ...destination, dryRun, sameNameCount });
       }
       const endpoint = siteUrl(this.config.baseUrl, 'api/rpc/command/create-file');
-      const cookie = await this.cookieHeader(endpoint);
+      const cookie = await preflight(() => this.cookieHeader(endpoint));
       if (signal?.aborted) throw new GatewayError('CANCELLED', 'No file was created.');
       // Penpot chooses the file ID. Losing the reply is ambiguous even if a
       // later listing contains a match, because names need not be unique.

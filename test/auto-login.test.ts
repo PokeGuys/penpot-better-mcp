@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import type { AddressInfo } from 'node:net';
 import { chmod, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,6 +11,7 @@ import { join } from 'node:path';
 import { autoLogin } from '../src/auto-login.js';
 import { privateFile } from '../src/auth.js';
 import { BackendReader } from '../src/backend-reader.js';
+import { readSignal } from '../src/read-retry.js';
 
 test('automatic login is opt-in, scoped, single-flight and refuses account changes or ambiguous failures', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'pbm-credentials-'));
@@ -17,6 +19,7 @@ test('automatic login is opt-in, scoped, single-flight and refuses account chang
   const email = 'agent@example.invalid', profileId = randomUUID();
   let password = randomUUID(), currentId = profileId, session = '', logins = 0, status = 200;
   const paths: string[] = [];
+  let holdProfile: Promise<void> | undefined;
   const server = createServer(async (req, res) => {
     const path = req.url!;
     paths.push(path);
@@ -35,6 +38,7 @@ test('automatic login is opt-in, scoped, single-flight and refuses account chang
       return res.end('{}');
     }
     if (path === '/site/api/rpc/command/get-profile') {
+      await holdProfile;
       res.statusCode = status;
       const valid = req.headers.cookie === session && !!session;
       return res.end(JSON.stringify(valid ? { id: currentId, email } : { id: '00000000-0000-0000-0000-000000000000' }));
@@ -64,6 +68,20 @@ test('automatic login is opt-in, scoped, single-flight and refuses account chang
   await assert.rejects(login.ensure(), { code: 'ACCOUNT_MISMATCH' });
   currentId = profileId;
   const reader = new BackendReader({ baseUrl: site, storageState: '', timeoutMs: 1000 }, undefined, fetch, login);
+  // A cancelled read must release its slot while the other caller still
+  // waits on the same verification. It must not issue a second profile check.
+  const start = paths.length;
+  let release!: () => void;
+  holdProfile = new Promise<void>(resolve => { release = resolve; });
+  const controller = new AbortController();
+  const cancelled = readSignal.run(controller.signal, () => reader.list());
+  const other = reader.checkLogin();
+  controller.abort();
+  try {
+    await Promise.race([assert.rejects(cancelled, { code: 'CANCELLED' }),
+      nextTurn().then(() => assert.fail('still waiting for login'))]);
+  } finally { release(); await other; }
+  assert.deepEqual(paths.slice(start), ['/site/api/rpc/command/get-profile']);
   await assert.rejects(reader.list(), { code: 'DOCUMENT_UNAVAILABLE' });
   assert.equal(logins, 1);
   session = '';

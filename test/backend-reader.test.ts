@@ -590,6 +590,30 @@ test('saved fill fails closed on corrupt, oversized, redirected or revoked respo
   await fails('DOCUMENT_UNAVAILABLE');
 });
 
+test('cancellation stops project read retries, but never interrupts verification of a dispatched creation', async t => {
+  const input = { teamId: id(0), projectId: id(3), name: 'Fixture' };
+  let controller = new AbortController(), preflight = true;
+  const calls: string[] = [];
+  const f = await fixture(async inputUrl => {
+    const command = new URL(String(inputUrl)).pathname.split('/').pop()!;
+    calls.push(command);
+    if (preflight) {
+      controller.abort();
+      return new Response(null, { status: 503 });
+    }
+    if (command === 'get-project') return Response.json({ ...input, id: input.projectId });
+    if (command === 'create-file') controller.abort();
+    return Response.json({ ...makeFile(0), ...input });
+  });
+  t.after(f.close);
+  await assert.rejects(f.reader.createFile(input, controller.signal), code('CANCELLED'));
+  assert.deepEqual(calls, ['get-project']);
+  controller = new AbortController();
+  preflight = false;
+  assert.equal(data(await f.reader.createFile(input, controller.signal)).fileId, id(1));
+  assert.deepEqual(calls.slice(1), ['get-project', 'create-file', 'get-file']);
+});
+
 test('blank file creation checks the destination, previews duplicates and verifies the saved file without a browser', async t => {
   const teamId = id(0), projectId = id(3), input = { teamId, projectId, name: ' Fixture ' };
   const file = { ...makeFile(0), teamId, projectId };

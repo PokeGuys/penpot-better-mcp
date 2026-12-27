@@ -7,6 +7,7 @@ import { batchSchema, type BatchInput } from './changes.js';
 import { documentPage, parseDocument } from './document.js';
 import { Diagnostics, type Operation } from './diagnostics.js';
 import { GatewayError } from './errors.js';
+import { waitForShared } from './read-retry.js';
 import { WorkerPool } from './worker-pool.js';
 import { encodeReadOutput, type ListOptions, type ReadOptions, type SavedDocumentReader } from './backend-reader.js';
 
@@ -61,7 +62,7 @@ export class Gateway implements GatewayApi {
       if (input.dryRun === true) return this.admit('create_file', run);
       // New IDs cannot invalidate existing handles. Serialize management
       // mutations and check outstanding saves without retiring unrelated editors.
-      return this.exclusive(async () => { await this.prepareManagement(); return run(); });
+      return this.exclusive(async () => { await this.prepareManagement(); return run(); }, signal);
     };
     const list = reader?.list?.bind(reader);
     if (list) {
@@ -276,10 +277,14 @@ export class Gateway implements GatewayApi {
     }
     await this.journal?.assertManagementReady();
   }
-  private async exclusive<T>(task:()=>Promise<T>):Promise<T> {
+  private async exclusive<T>(task:()=>Promise<T>, signal?: AbortSignal):Promise<T> {
     if (this.stopping || this.maintenance) throw new GatewayError('BUSY','Wait for the active maintenance operation to finish.');
     const operation = Promise.resolve().then(async()=>{
-      if (this.pending) await new Promise<void>(resolve=>{this.drained=resolve;});
+      if (this.pending) {
+        try { await waitForShared(signal, () => new Promise<void>(resolve => { this.drained = resolve; })); }
+        finally { this.drained = undefined; }
+      }
+      if (signal?.aborted) throw new GatewayError('CANCELLED', 'Request cancelled before dispatch.');
       return task();
     });
     this.maintenance=operation;
