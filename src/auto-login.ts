@@ -40,6 +40,8 @@ export class AutoLogin {
   constructor(private site: string, private email: string, private passwordFile: string,
     private initial?: string, private profileId?: string) {}
 
+  get verifiedCookies() { return this.current?.state.cookies; }
+
   ensure(): Promise<Login> {
     return this.inFlight ??= this.check().catch(error => {
       if (error instanceof GatewayError) throw error;

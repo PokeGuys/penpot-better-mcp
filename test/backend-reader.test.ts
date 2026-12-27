@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import { createHttpApp } from '../src/http.js';
+import { retryRead, TemporaryReadFailure } from '../src/read-retry.js';
 import { BackendReader } from '../src/backend-reader.js';
 import { parseDocument } from '../src/document.js';
 import { Gateway } from '../src/gateway.js';
@@ -52,6 +56,84 @@ test('HTTP-only reads scope cookies, disable redirects, revalidate cached files 
     await f.session([{...cookie,expires:1}]);await assert.rejects(f.reader.read(target),code('AUTH_REQUIRED'));assert.equal(calls,4);
     if(process.platform!=='win32'){await chmod(f.storageState,0o644);await assert.rejects(f.reader.read(target),code('INSECURE_SESSION'));assert.equal(calls,4);}
   }finally{await f.close();}
+});
+
+test('temporary reads revalidate ETags, recover from interrupted streams and evict after exhaustion', async t => {
+  const tags: (string | null)[] = [];
+  const f = await fixture(async (_, init) => {
+    tags.push(new Headers(init?.headers).get('if-none-match'));
+    switch (tags.length) {
+      case 1: case 8: return response();
+      case 2: return new Response('private', { status: 502 });
+      case 3: return new Response(new ReadableStream({
+        start(c) { c.error(new TypeError('private', { cause: { code: 'UND_ERR_SOCKET' } })); },
+      }), { headers: { 'content-type': 'application/json' } });
+      case 4: return new Response(null, { status: 304 });
+      default: return new Response('private', { status: 504 });
+    }
+  });
+  t.after(f.close);
+  const first = data(await f.reader.read(target));
+  const next = await f.diagnostics.run('read_document', performance.now(), 0, () => f.reader.read(target));
+  assert.deepEqual(data(next), first);
+  assert.equal(f.records[0].backendCalls, 3);
+  assert.equal(f.records[0].cacheRevalidations, 1);
+  await assert.rejects(f.reader.read(target), code('BACKEND_UNAVAILABLE'));
+  await f.reader.read(target);
+  assert.deepEqual(tags, [null, ...Array(6).fill('"v1"'), null]);
+});
+
+test('read retry observes time limits, server backoff and credential changes, excluding TLS and denials', async t => {
+  let calls = 0, status = 0;
+  const f = await fixture(async () => {
+    calls++;
+    if (!status) throw new TypeError('failed', { cause: { code: 'CERT_HAS_EXPIRED' } });
+    if (status === 502) await f.session([{ ...cookie, value: 'changed' }]);
+    return new Response(null, { status, headers: status === 503 ? { 'Retry-After': '60' } : {} });
+  });
+  t.after(f.close);
+  for (status of [0, 401, 403, 429, 500, 503]) {
+    const before = calls;
+    await assert.rejects(f.reader.list(), GatewayError);
+    assert.equal(calls, before + 1);
+  }
+  status = 502;
+  await assert.rejects(f.reader.list(), code('AUTH_REQUIRED'));
+  assert.equal(calls, 7);
+  const remaining: number[] = [];
+  await assert.rejects(retryRead(500, async (_, ms) => {
+    remaining.push(ms);
+    throw new TemporaryReadFailure();
+  }), code('BACKEND_UNAVAILABLE'));
+  assert.equal(remaining.length, 2);
+  assert(remaining[1] < remaining[0]);
+});
+
+test('closing a pending HTTP MCP read cancels backoff and frees the slot', async t => {
+  let calls = 0, entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const f = await fixture(async () => {
+    calls++;
+    entered();
+    return new Response(null, { status: 503 });
+  });
+  const gateway = new Gateway(() => assert.fail('unexpected editor'), base, 60000, f.diagnostics, 1, f.reader);
+  const token = 'a'.repeat(32);
+  const server = createHttpApp(gateway, token).listen(0, '127.0.0.1');
+  t.after(async () => { server.close(); server.closeAllConnections(); await gateway.shutdown(); await f.close(); });
+  await once(server, 'listening');
+  const controller = new AbortController();
+  const pending = fetch('http://127.0.0.1:' + (server.address() as AddressInfo).port + '/mcp', {
+    method: 'POST', signal: controller.signal,
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_documents', arguments: {} } }),
+  });
+  await Promise.race([started, pending.then(r => assert.fail('MCP returned ' + r.status))]);
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  await gateway.shutdown();
+  assert.equal(calls, 1);
+  assert.equal(f.records[0].errorCode, 'CANCELLED');
 });
 
 test('dashboard discovery uses fresh scoped reads and returns only active names, IDs and same-site file links', async () => {
@@ -394,6 +476,7 @@ test('write snapshots check team and edit access, submit once and require an una
       case 3: return Response.json({ revn: 1, lagged: [{ ...ack, sessionId: id(9) }] });
       case 4: return Response.json({ revn: 1, lagged: [ack, ack] });
       case 5: return new Response('private', { status: 403 });
+      case 6: return new Response('private', { status: 503 });
       default: throw Error('lost response');
     }
   });
@@ -406,9 +489,9 @@ test('write snapshots check team and edit access, submit once and require an una
     const before = await store.snapshot(target);
     const commit = () => store.submit(before, [{ type: 'mod-obj', id: id(10), operations: [{ type: 'set', attr: 'name', val: 'X' }] }]);
     await commit();
-    for (const reason of ['SAVE_UNCONFIRMED', 'SAVE_UNCONFIRMED', 'SAVE_UNCONFIRMED', 'EDIT_DENIED', 'SAVE_UNCONFIRMED'])
+    for (const reason of ['SAVE_UNCONFIRMED', 'SAVE_UNCONFIRMED', 'SAVE_UNCONFIRMED', 'EDIT_DENIED', 'SAVE_UNCONFIRMED', 'SAVE_UNCONFIRMED'])
       await assert.rejects(commit, code(reason));
-    assert.equal(posts, 6);
+    assert.equal(posts, 7);
   } finally { await f.close(); }
 });
 
@@ -429,7 +512,8 @@ test('saved fill selects one scoped asset and checks the snapshot again before r
   const f = await fixture(async (input, init) => {
     const headers = new Headers(init?.headers);
     assert.equal(init?.redirect, 'error');
-    if (++calls === 3) {
+    if (++calls === 3) return new Response(null, { status: 503 });
+    if (calls === 4) {
       assert.equal(String(input), site + 'assets/by-file-media-id/' + media.id);
       assert.equal(init?.method, 'GET');
       assert.equal(headers.get('cookie'), 'auth-token=synthetic-session');
@@ -446,7 +530,7 @@ test('saved fill selects one scoped asset and checks the snapshot again before r
   const reader = new BackendReader({ baseUrl: site, storageState: f.storageState, timeoutMs: 1000 }, f.diagnostics, f.reader['fetcher']);
   const { snapshotId } = data(await reader.read(scoped));
   const result = await reader.readFill(scoped, id(10).toUpperCase(), snapshotId);
-  assert.equal(calls, 4);
+  assert.equal(calls, 5);
   assert.equal(result._meta?.snapshotId, snapshotId);
   assert.equal(result._meta?.pageId, pageId);
   assert.deepEqual(result.content, [{ type: 'image', data: png.toString('base64'), mimeType: 'image/png' }]);
@@ -510,6 +594,7 @@ test('blank file creation checks the destination, previews duplicates and verifi
   const teamId = id(0), projectId = id(3), input = { teamId, projectId, name: ' Fixture ' };
   const file = { ...makeFile(0), teamId, projectId };
   const writes: unknown[] = [];
+  let readbacks = 0;
   let mode = '';
   const f = await fixture(async (input, init) => {
     const path = new URL(String(input)).pathname;
@@ -530,6 +615,7 @@ test('blank file creation checks the destination, previews duplicates and verifi
         return Response.json(mode === 'bad ack' ? { ...file, projectId: id(9) } : file);
       case 'get-file':
         assert.deepEqual(args, { id: file.id });
+        if (++readbacks === 1) return new Response(null, { status: 503 });
         return Response.json(mode === 'bad readback' ? { ...file, teamId: id(7) } : file);
       default: assert.fail(path);
     }
@@ -547,6 +633,7 @@ test('blank file creation checks the destination, previews duplicates and verifi
   assert.equal(result.url, url().replace('/#', '/design/#'));
   assert.equal(result.pageId, pageId);
   assert.match(result.snapshotId, /^[a-f0-9]{64}$/);
+  assert.equal(readbacks, 2, 'retry the verification read only');
   assert.deepEqual(writes, [{ projectId, name: 'Fixture' }]);
   mode = 'denied';
   await assert.rejects(create(input), code('EDIT_DENIED'));

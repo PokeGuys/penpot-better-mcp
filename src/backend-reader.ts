@@ -9,6 +9,7 @@ import type { DocumentTarget } from './document.js';
 import { Diagnostics } from './diagnostics.js';
 import { rootId, unconfirmed, type ChangeStore, type Change, type Snapshot } from './changes.js';
 import { GatewayError } from './errors.js';
+import { readSignal, retryRead, temporaryStatus, TemporaryReadFailure } from './read-retry.js';
 import { checkPng, invalidImage } from './png.js';
 
 export const readOptionsSchema = z.object({
@@ -209,6 +210,7 @@ export class BackendReader implements SavedDocumentReader {
     this.cacheBytes += value.raw.length;
   }
   private async cookieHeader(url: URL): Promise<string> {
+    if (readSignal.getStore()?.aborted) throw new GatewayError('CANCELLED', 'Read cancelled.');
     const cookies: Cookie[] = this.login ? (await this.login.ensure()).state.cookies : await this.sessionCookies();
     return this.matchCookies(url, cookies);
   }
@@ -257,6 +259,38 @@ export class BackendReader implements SavedDocumentReader {
     } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
     return Buffer.concat(chunks, bytes);
   }
+  // Only ReadCommand RPCs and the authenticated PNG endpoint enter this path.
+  private fetchRead(url: URL, cookie: string, rpc?: { body: string; etag?: string }) {
+    return retryRead(this.config.timeoutMs, async (signal, _, attempt) => {
+      if (attempt) {
+        const current = this.login?.verifiedCookies ?? await this.sessionCookies();
+        if (cookie !== this.matchCookies(url, current))
+          throw new GatewayError('AUTH_REQUIRED', 'Login changed during the read. Start a new read.');
+      }
+      this.diagnostics.count('backendCalls');
+      const response = await this.fetcher(url, {
+        method: rpc ? 'POST' : 'GET', redirect: 'error', signal, body: rpc?.body,
+        headers: { Cookie: cookie, Accept: rpc ? 'application/json' : 'image/png',
+          ...(rpc && { 'Content-Type': 'application/json' }),
+          ...(rpc?.etag && { 'If-None-Match': rpc.etag }) },
+      });
+      if (response.status !== 200) {
+        await response.body?.cancel().catch(() => {});
+        if (temporaryStatus(response.status)) throw new TemporaryReadFailure(response.headers.get('retry-after'));
+        return { response, raw: Buffer.alloc(0) };
+      }
+      const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+      if (type !== (rpc ? 'application/json' : 'image/png')) {
+        await response.body?.cancel().catch(() => {});
+        if (rpc) incompatible();
+        throw invalidImage();
+      }
+      const raw = await this.download(response, rpc ? maxResponseBytes : maxImageBytes);
+      this.diagnostics.bytes(raw.length);
+      return { response, raw };
+    }, readSignal.getStore());
+  }
+
   private async request<T>(command: ReadCommand, params: Record<string,string>, decode: (entry: BackendResponse) => T,
     mode: 'revalidate' | 'fresh' = 'revalidate'): Promise<T> {
     const url = siteUrl(this.config.baseUrl, 'api/rpc/command/' + command);
@@ -271,16 +305,9 @@ export class BackendReader implements SavedDocumentReader {
         this.pendingFiles.set(fileId, ticket);
       }
       const cached = fileId ? this.cache.get(fileId) : undefined;
-      this.diagnostics.count('backendCalls');
-      const response = await this.fetcher(url, {
-        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(this.config.timeoutMs),
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json', Cookie: cookie,
-          ...(cached ? {'If-None-Match': cached.etag} : {}) },
-        body: JSON.stringify(params),
-      });
+      const {response, raw} = await this.fetchRead(url, cookie, { body: JSON.stringify(params), etag: cached?.etag });
       let entry: BackendResponse;
       if (response.status === 304 && cached) {
-        await response.body?.cancel();
         this.diagnostics.count('cacheRevalidations');
         // Decoding can attach an index. Publish it only through remember's budget check.
         entry = { ...cached };
@@ -288,17 +315,11 @@ export class BackendReader implements SavedDocumentReader {
         if (response.status === 204 && command==='get-page') throw new GatewayError('INVALID_PAGE','Unable to find this page.');
         if (response.status === 204 && command==='get-file-tokens') return decode({raw: Buffer.from('null'), etag: '', snapshotId: ''});
         if (response.status !== 200) {
-          await response.body?.cancel();
           if (response.status === 401) throw new GatewayError('AUTH_REQUIRED', 'The Penpot session has expired. Renew the local login.');
           if (response.status === 403 || response.status === 404) throw new GatewayError('DOCUMENT_UNAVAILABLE', 'The requested resource is unavailable or this account lacks read permission.');
           if (response.status === 429) throw new GatewayError('BACKEND_BUSY', 'Penpot is rate limiting reads. Reduce concurrency and retry later.');
           throw new GatewayError('BACKEND_READ_FAILED', 'Penpot rejected the read. Check server compatibility and availability.');
         }
-        if (!response.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
-          await response.body?.cancel(); incompatible();
-        }
-        const raw = await this.download(response);
-        this.diagnostics.bytes(raw.length);
         entry = {raw, etag: response.headers.get('etag') || '', snapshotId: fileId ? createHash('sha256').update(raw).digest('hex') : ''};
       }
       const result = decode(entry);
@@ -340,7 +361,7 @@ export class BackendReader implements SavedDocumentReader {
       changes: changes.map(change => ({ ...change, pageId })) });
     this.invalidate(id);
     this.diagnostics.count('backendCalls');
-    // One ungrouped commit. Never retry a POST, redirect it, or fall back after dispatch.
+    // One ungrouped commit. Never retry a mutation, redirect it, or fall back after dispatch.
     try {
       const response = await this.fetcher(url, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(this.config.timeoutMs), body,
@@ -405,19 +426,9 @@ export class BackendReader implements SavedDocumentReader {
       const url = siteUrl(this.config.baseUrl, 'assets/by-file-media-id/' + media.id);
       try {
         const cookie = await this.cookieHeader(url);
-        this.diagnostics.count('backendCalls');
-        const response = await this.fetcher(url, {
-          method: 'GET', redirect: 'error', signal: AbortSignal.timeout(this.config.timeoutMs),
-          headers: { Accept: 'image/png', Cookie: cookie },
-        });
-        if (response.status !== 200 || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'image/png') {
-          await response.body?.cancel();
-          if (response.status === 401) throw new GatewayError('AUTH_REQUIRED', 'Renew the Penpot login.');
-          if (response.status !== 200) throw new GatewayError('IMAGE_UNAVAILABLE', 'The saved fill could not be retrieved from this site. Try a live handle.');
-          throw invalidImage();
-        }
-        const bytes = await this.download(response, maxImageBytes);
-        this.diagnostics.bytes(bytes.length);
+        const {response, raw: bytes} = await this.fetchRead(url, cookie);
+        if (response.status === 401) throw new GatewayError('AUTH_REQUIRED', 'Renew the Penpot login.');
+        if (response.status !== 200) throw new GatewayError('IMAGE_UNAVAILABLE', 'The saved fill could not be retrieved from this site. Try a live handle.');
         checkPng(bytes, media.width, media.height);
         // Do not hand out a previous fill after an intervening save or permission change.
         await this.request('get-file', params, entry => {

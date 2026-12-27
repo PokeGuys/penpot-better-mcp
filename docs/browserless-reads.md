@@ -47,6 +47,12 @@ File items include `url`. Use `query` to filter a list. Team-wide search uses Pe
 
 For shapes, `pageId` defaults to the page in the link and then the first page. Supply up to 200 `shapeIds` or page through results. The root frame is excluded from shape scans and summary counts. Nested objects count individually. `id` is always returned. Other fields use backend camelCase keys. A `frame` corresponds to a Plugin board. Rich text lives in `content`.
 
+## Temporary outages
+
+For HTTP 502, 503, 504 and selected transient connection errors, the gateway retries each read at most twice, waiting 200 and 400 ms. Waiting and retries share up to three seconds after the first failure and stay within the original request timeout. If `Retry-After` exceeds the remaining time, the read fails immediately. Cancellation stops downloads and backoff for listings, files and saved PNG fills.
+
+Certificate errors, access denials, 429 rate limits and malformed responses receive no retries. Failures never return stale cached data. On `BACKEND_UNAVAILABLE`, try reading again later. After a file creation or edit, only verification reads can repeat. If the outcome is uncertain, check saved data before taking further action.
+
 ## Consistency and limits
 
 - Keep page, filters, fields and `snapshotId` fixed until `nextOffset` is `null`. On `SNAPSHOT_CHANGED` start over. Pass `expectedSnapshotId` when editing from this data. Unversioned views are independent fresh reads. Never splice them into a snapshot or use them as a precondition.

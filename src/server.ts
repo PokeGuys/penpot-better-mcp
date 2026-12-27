@@ -4,6 +4,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { GatewayApi } from './gateway.js';
 import { GatewayError, publicError } from './errors.js';
+import { readSignal } from './read-retry.js';
 import { gatewayInstructions } from './instructions.js';
 import { batchSchema } from './changes.js';
 import { createFileSchema, listOptionsSchema, readOptionsSchema } from './backend-reader.js';
@@ -60,13 +61,13 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
     description: 'Find accessible Penpot editor URLs without opening a browser. Omit IDs to list teams. Pass teamId for active projects, then teamId and projectId for files. Use items[].url with read_document or open_document. Use query to filter names within this list. Pass teamId, query and searchFiles=true for cross-project file search. Use path to disambiguate matches. Follow nextOffset until null.',
     inputSchema: listOptionsSchema,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  }, safe(args => gateway.list!(args)));
+  }, safe((args, signal) => readSignal.run(signal, () => gateway.list!(args))));
   if (gateway.read) server.registerTool('read_document', {
     description: 'Read saved Penpot data directly over HTTP without opening a browser or document handle. Use summary for file/pages/counts, or shapes for paginated raw backend fields (camelCase; frame means Plugin board). pageId defaults to the URL page or first page. For smaller unversioned reads use stats (whole-file counts), tokens (DTCG or null), page (one page), subtree (requires page and objectId). Use only summary/shapes for version checks. For shapes select fields such as content, fills, strokes or layout; id is always included. Reuse snapshotId while paging to detect edits. Waits for earlier writes in this gateway; other editors\' unsaved changes are unavailable. Every call revalidates access with Penpot. Rendered SVG/PNG, layout computation and Plugin JavaScript still need browser tools.',
     inputSchema: readDocument,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  }, safe(async ({url, ...options}) => {
-    const result=await gateway.read!(url, options);
+  }, safe(async ({url, ...options}, signal) => {
+    const result=await readSignal.run(signal, () => gateway.read!(url, options));
     if (activity && !probe && !result.isError) activity.lastRead=new Date().toISOString();
     return result;
   }));
@@ -74,7 +75,8 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
     description: 'Check the login, direct reads, queue, editor and official MCP service without opening a browser or editing. Optionally test access to one workspace link.',
     inputSchema: statusInput,
     annotations: { readOnlyHint: true, destructiveHint: false },
-  }, safe(async ({url}) => json({ connection: 'connected', access: principal.role, clientActivity:activity, ...await gateway.status?.(url) })));
+  }, safe(async ({url}, signal) => json({ connection: 'connected', access: principal.role, clientActivity:activity,
+    ...await readSignal.run(signal, () => gateway.status?.(url)) })));
   // Build only the allowed handlers. A client cannot bypass this by skipping tools/list.
   if (principal.role === 'read') return server;
   if (gateway.createFile) server.registerTool('create_file', {
@@ -114,13 +116,14 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
     throw new GatewayError('INVALID_TARGET', 'Supply a URL or a documentHandle, but not both.');
   }));
   server.registerTool('flush_document', { description: 'Wait for prior deferred edits to finish saving before reporting a batch complete. Page switching, worker eviction and normal close also flush automatically.', inputSchema: handle }, safe(args => gateway.flush(args.documentHandle)));
-  server.registerTool('export_shape', { description: 'For a single saved PNG fill, pass url, shapeId and mode=fill without opening an editor. Optional pageId and snapshotId guard the saved target. For live exports pass documentHandle instead of url, pageId or snapshotId. The official plugin renders shape, selection or page (PNG or SVG text) or retrieves the original fill (PNG only).', inputSchema: exportShape, annotations: { readOnlyHint: true } }, safe(args => {
+  server.registerTool('export_shape', { description: 'For a single saved PNG fill, pass url, shapeId and mode=fill without opening an editor. Optional pageId and snapshotId guard the saved target. For live exports pass documentHandle instead of url, pageId or snapshotId. The official plugin renders shape, selection or page (PNG or SVG text) or retrieves the original fill (PNG only).', inputSchema: exportShape, annotations: { readOnlyHint: true } }, safe((args, signal) => {
     if (args.mode === 'fill' && args.format !== 'png') throw new GatewayError('INVALID_EXPORT', 'Image fill export supports PNG only.');
     if (args.url !== undefined) {
       if (args.documentHandle || args.mode !== 'fill' || args.shapeId === 'selection' || args.shapeId === 'page')
         throw new GatewayError('INVALID_EXPORT', 'Use a URL only with mode=fill and a shape UUID. Omit documentHandle.');
       if (!gateway.exportSavedFill) throw new GatewayError('READ_UNAVAILABLE', 'Saved image fills are unavailable.');
-      return gateway.exportSavedFill(args.url, args.shapeId, args.pageId, args.snapshotId);
+      const { url, shapeId, pageId, snapshotId } = args;
+      return readSignal.run(signal, () => gateway.exportSavedFill!(url, shapeId, pageId, snapshotId));
     }
     if (!args.documentHandle || args.pageId || args.snapshotId)
       throw new GatewayError('INVALID_EXPORT', 'For live export, pass a documentHandle without pageId or snapshotId.');

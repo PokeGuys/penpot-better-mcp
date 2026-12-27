@@ -67,7 +67,7 @@ Instrumented calls emit JSON lines to stderr. Standard output belongs to MCP in 
 | `workerWaitMs` | Waiting for browser capacity or reclamation |
 | `activationMs` | Initialization/page switching, excluding nested upstream, save, and cleanup time |
 | `upstreamMs`, `upstreamCalls` | MCP round-trip time/count, including serialization, network, Plugin execution and native saving |
-| `backendMs`, `backendCalls`, `backendBytes`, `cacheRevalidations` | List and file HTTP/decode time, request count, decoded body bytes and validated 304 hits |
+| `backendMs`, `backendCalls`, `backendBytes`, `cacheRevalidations` | Direct HTTP and decoding time including backoff, attempts including [read retries](browserless-reads.md#temporary-outages), completed body bytes and validated 304 hits. Separate Playwright sign-in checks are excluded from the attempt count |
 | `saveMs`, `cleanupMs` | Save confirmation and resource cleanup, without double-counting cleanup |
 | `totalMs` | Includes queue time. Excludes frontend HTTP transport and agent thinking |
 | `responseContentBytes` | UTF-8 size of content text or base64 before transport framing |

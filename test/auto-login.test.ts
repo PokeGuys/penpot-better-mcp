@@ -23,6 +23,7 @@ test('automatic login is opt-in, scoped, single-flight and refuses account chang
     res.setHeader('Content-Type', 'application/json');
     if (path === '/site/api/rpc/command/login-with-password') {
       logins++;
+      if (status === 503) { res.statusCode = status; return res.end('{}'); }
       let text = '';
       for await (const c of req) text += c;
       const data = JSON.parse(text);
@@ -53,7 +54,11 @@ test('automatic login is opt-in, scoped, single-flight and refuses account chang
   const parallel = () => Promise.all(Array.from({ length: 8 }, () => login.ensure()));
   const [first] = await parallel();
   assert.equal(logins, 1);
-  for (status of [403, 502]) await assert.rejects(login.ensure(), { code: 'AUTH_CHECK_FAILED' });
+  for (status of [403, 502]) {
+    const start = paths.length;
+    await assert.rejects(login.ensure(), { code: status === 502 ? 'BACKEND_UNAVAILABLE' : 'AUTH_CHECK_FAILED' });
+    assert.equal(paths.length - start, status === 502 ? 3 : 1);
+  }
   status = 200;
   currentId = randomUUID();
   await assert.rejects(login.ensure(), { code: 'ACCOUNT_MISMATCH' });
@@ -72,10 +77,13 @@ test('automatic login is opt-in, scoped, single-flight and refuses account chang
   await assert.rejects(login.ensure(), { code: 'AUTH_REQUIRED' });
   await assert.rejects(login.ensure(), { code: 'AUTH_REQUIRED' });
   assert.equal(logins, 3, 'failed login must cool down');
+  status = 503;
+  await assert.rejects(autoLogin(site, undefined, profileId, env)!.ensure(), { code: 'AUTH_REQUIRED' });
+  assert.equal(logins, 4, 'a 503 must not replay a password submission');
   if (process.platform !== 'win32') {
     await chmod(file, 0o644);
     await assert.rejects(autoLogin(site, undefined, profileId, env)!.ensure(), { code: 'AUTH_REQUIRED' });
-    assert.equal(logins, 3);
+    assert.equal(logins, 4);
   }
   assert(paths.every(p => ['/site/api/rpc/command/login-with-password', '/site/api/rpc/command/get-profile',
     '/site/api/rpc/command/get-teams'].includes(p)));

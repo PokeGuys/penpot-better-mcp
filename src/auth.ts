@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import type { APIRequestContext, BrowserContext } from 'playwright';
 import { siteUrl } from './site.js';
+import { retryRead, temporaryStatus, TemporaryReadFailure } from './read-retry.js';
 
 export class SessionExpired extends Error {}
 
@@ -10,9 +11,17 @@ type LoginContext = BrowserContext | APIRequestContext;
 
 async function rpc(context: LoginContext, baseUrl: string, name: string, data: object = {}) {
   const api = 'request' in context ? context.request : context;
-  const response = await api.post(siteUrl(baseUrl, 'api/rpc/command/' + name).href, {
-    data, headers: { Accept: 'application/json' }, timeout: 30_000, maxRedirects: 0,
+  const post = (timeout: number) => api.post(siteUrl(baseUrl, 'api/rpc/command/' + name).href, {
+    data, headers: { Accept: 'application/json' }, timeout, maxRedirects: 0, maxRetries: 0,
   });
+  const response = name === 'get-profile' || name === 'get-access-tokens'
+    ? await retryRead(30_000, async (_, remaining) => {
+      const reply = await post(remaining);
+      if (!temporaryStatus(reply.status())) return reply;
+      const after = reply.headers()['retry-after'];
+      await reply.dispose();
+      throw new TemporaryReadFailure(after);
+    }) : await post(30_000);
   if (name === 'get-profile' && response.status() === 401) throw new SessionExpired();
   if (!response.ok()) throw new Error(`Penpot rejected ${name} (HTTP ${response.status()}).`);
   return response;

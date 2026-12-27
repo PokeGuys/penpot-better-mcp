@@ -67,7 +67,7 @@ flowchart LR
 | `workerWaitMs` | 等待瀏覽器容量或回收 |
 | `activationMs` | 初始化／切頁，扣除其內部上游、儲存與清理時間 |
 | `upstreamMs`, `upstreamCalls` | MCP 往返時間／次數，含序列化、網路、Plugin 執行與原生儲存 |
-| `backendMs`, `backendCalls`, `backendBytes`, `cacheRevalidations` | 後端 HTTP／解碼時間、請求數、解碼後的本文大小與驗證成功的 304 次數 |
+| `backendMs`, `backendCalls`, `backendBytes`, `cacheRevalidations` | 後端 HTTP 與解碼時間（含等待）、直接請求次數（含[重試](browserless-reads.zh-TW.md#連線暫時失敗)，不含 Playwright 登入檢查）、完整下載的本文大小與驗證成功的 304 次數 |
 | `saveMs`, `cleanupMs` | 儲存確認與資源清理，不重複計算清理時間 |
 | `totalMs` | 包含排隊，不含前端 HTTP 傳輸或 Agent 思考時間 |
 | `responseContentBytes` | content 文字／base64 的 UTF-8 大小，不是完整傳輸大小 |
