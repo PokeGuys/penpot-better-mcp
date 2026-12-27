@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { flexFields, flexLine, inFlexRange, resize, type Geometry } from './board-layout.js';
+import { flexFields, flexLine, inFlexRange, resize, type Box, type Geometry } from './board-layout.js';
 import type { IdMap, Patch, Plan, Shape, Snapshot } from './changes.js';
 
 export const rootId = '00000000-0000-0000-0000-000000000000';
@@ -9,7 +9,7 @@ export interface DirectPlan {
   route: 'browserless';
   reason: 'independent_rectangles' | 'layer_properties' | 'fixed_boards' | 'new_flex_boards';
   patches: Patch[];
-  boxes: Map<string, Geometry>;
+  boxes: Map<string, Box>;
   flex: Set<string>;
 }
 
@@ -52,7 +52,7 @@ export function planDirect({ objects }: Snapshot, patches: Patch[]): DirectPlan 
   if (withBoards && root.shapes !== undefined && !children(root)) return;
   const lines = new Map<string, ReturnType<typeof flexLine>>();
   const boards = new Set<string>();
-  const boxes = new Map<string, Geometry>();
+  const boxes = new Map<string, Box>();
   let reason: DirectPlan['reason'] = 'independent_rectangles';
   for (const p of patches) {
     const c = p.create;
@@ -101,13 +101,15 @@ export function planDirect({ objects }: Snapshot, patches: Patch[]): DirectPlan 
 
 const matrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
 const fills = (fillColor: string) => [{ fillColor, fillOpacity: 1 }];
-export function rectangle(id: string, name: string, color: string, { x, y, width, height }: Geometry) {
+export function rectangle(id: string, name: string, color: string, box: Geometry | Box) {
+  const { x, y, width, height } = box;
+  const { x1, y1, x2, y2 } = 'corners' in box ? box.corners : { x1: x, y1: y, x2: x + width, y2: y + height };
   return {
     type: 'add-obj' as const, id, parentId: rootId, frameId: rootId,
     obj: {
       id, name, parentId: rootId, frameId: rootId, type: 'rect', x, y, width, height,
       rotation: 0, flipX: null, flipY: null, transform: matrix, transformInverse: matrix,
-      points: [{ x, y }, { x: x + width, y }, { x: x + width, y: y + height }, { x, y: y + height }],
+      points: [{ x: x1, y: y1 }, { x: x2, y: y1 }, { x: x2, y: y2 }, { x: x1, y: y2 }],
       selrect: { x, y, width, height, x1: x, y1: y, x2: x + width, y2: y + height },
       r1: 0, r2: 0, r3: 0, r4: 0, proportion: 1, proportionLock: false, fills: fills(color), strokes: [],
     },

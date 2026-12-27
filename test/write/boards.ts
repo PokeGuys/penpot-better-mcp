@@ -6,16 +6,6 @@ import type { TestFile } from './fixture.js';
 type Call = (name: string, args: Record<string, unknown>) => Promise<CallToolResult>;
 type Ids = Record<string, string>;
 
-function compare(a: unknown, b: unknown, path = 'page') {
-  if (typeof a === 'number' && typeof b === 'number') {
-    assert(Math.abs(a - b) < .001, `${path} differs: ${a}, ${b}`);
-  } else if (a && b && typeof a === 'object' && typeof b === 'object') {
-    assert.equal(Array.isArray(a), Array.isArray(b), path);
-    assert.deepEqual(Object.keys(a).sort(), Object.keys(b).sort(), path);
-    for (const [key, value] of Object.entries(a)) compare(value, (b as Record<string, unknown>)[key], path + '.' + key);
-  } else assert.equal(a, b, path);
-}
-
 async function saved(file: TestFile, ids: Ids) {
   const names = new Map(Object.entries(ids).map(([key, id]) => [id, key]));
   const { objects } = await file.read();
@@ -27,7 +17,7 @@ export async function checkBoards(createFile: () => Promise<TestFile>, call: Cal
   const panel = { type: 'create_board', tempId: '$fixed', name: 'Fixed', color: '#f1efe8',
     x: 720, y: 90, width: 96, height: 580 };
   const child = { type: 'create_rectangle', tempId: '$first', parentId: '$fixed', name: 'Top',
-    x: 708.5, y: 94, width: 58.25, height: 40, color: '#1144bb' };
+    x: 708.1, y: 94.9, width: 58.2, height: 40.1, color: '#1144bb' };
   const flex = (direction: 'row' | 'column', x: number) => {
     const tempId = '$' + direction;
     return [
@@ -92,9 +82,9 @@ export async function checkBoards(createFile: () => Promise<TestFile>, call: Cal
     routes.push({ initial, appended, edited, images });
   }
   const [direct, plugin] = routes;
-  compare(direct.initial, plugin.initial);
-  compare(direct.appended, plugin.appended);
-  compare(direct.edited, plugin.edited);
+  assert.deepEqual(direct.initial, plugin.initial);
+  assert.deepEqual(direct.appended, plugin.appended);
+  assert.deepEqual(direct.edited, plugin.edited);
   direct.images.forEach((png, i) => assert(png.equals(plugin.images[i]), 'Reopened PNG differs at ' + i));
   console.log('PASS direct and plugin boards agree on geometry, order, clipping, native Flex reflow and reopened PNGs');
 }

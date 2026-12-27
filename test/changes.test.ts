@@ -418,7 +418,7 @@ test('fresh row and column place children in forward order while persisting each
 test('Flex refuses overflow, large translations, existing layout writes and mixed unsupported children', () => {
   const row = { ...panel, direction: 'row' };
   for (const ops of [[row, child, { ...child, tempId: '$second' }], [row, { ...child, height: 600 }],
-    [{ ...row, x: 5000 }, child], [row, { ...child, x: -5000 }], [row, { ...child, x: -3700 }],
+    [{ ...row, x: 5000 }, child], [row, { ...child, x: -5000 }],
     [row, { ...child, parentId: board }], [row, { type: 'set_flex_gap', id: board, columnGap: 3 }],
     [row, { type: 'create_text', tempId: '$text', name: 'Title', x: 1, y: 2, text: 'T', fontSize: 20, parentId: '$panel' }]]) {
     const file = propertyPage(), batch = parse(ops);
@@ -427,11 +427,29 @@ test('Flex refuses overflow, large translations, existing layout writes and mixe
   }
 });
 
-test('a distant column falls back before accumulated float rounding can exceed the readback tolerance', () => {
+test('float32 projections and anchor advances reproduce a distant column through the last child', () => {
   const col = { ...panel, x: 1600, y: -3420, width: 160, height: 610, direction: 'column' };
   const cells = Array.from({ length: 12 }, (_, i) => ({ ...child, tempId: '$r' + i,
     x: 0, y: 530, width: 16 + (i % 6) * 4, height: 16 + (i % 5) * 6 }));
   const gap = { type: 'set_flex_gap', id: '$panel', rowGap: 4 };
-  assert.equal(plan([col, gap, ...cells]).route, 'browser');
-  assert.equal(plan([{ ...col, y: -950 }, gap, ...cells.map(c => ({ ...c, y: 0 }))]).route, 'browserless');
+  const batch = plan([col, gap, ...cells]);
+  assert.equal(batch.route, 'browserless');
+  const { after, ids } = simulateAdds(before, batch);
+  // Coordinates captured from the 2.20.0 plugin. Summing requested heights
+  // misses the last Y by 0.001953125 px even though the PNGs are identical.
+  assert.equal(after.objects[ids.$r0].y, -3419.9995014071465);
+  assert.equal(after.objects[ids.$r11].y, -3079.9978094697);
+  verifyBatch(before, after, batch, ids);
+});
+
+test('fractional resize preserves both transformed corners and the independently centered selection rectangle', () => {
+  const batch = plan([panel, { ...child, x: 1.1, y: 20.9, width: 105.2, height: 30.1 }]);
+  const { after, ids } = simulateAdds(before, batch);
+  const box = after.objects[ids.$chip];
+  assert.deepEqual((box.points as object[])[0], { x: 1.1000000506639482, y: 20.900000321865082 });
+  assert.equal(box.x, 1.100000050663951);
+  assert.equal(box.y, 20.900000321865086);
+  assert.equal(box.width, 105.2000045776367);
+  assert.equal(box.height, 30.099999904632572);
+  verifyBatch(before, after, batch, ids);
 });
