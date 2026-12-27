@@ -22,6 +22,20 @@ For a self-hosted HTTPS site, place only your administrator's trusted CA certifi
 
 The gateway and login helper add these roots to their process trust. Managed Chromium uses a temporary Linux NSS database. Only install roots you trust for every HTTPS host these processes visit. Do not supply server leaf certificates or keys. Check the chain, hostname and file readability if login fails. Native use of this option requires Node 22.19+ or 24.5+ and Linux `libnss3-tools` for Chromium. The Docker image includes both.
 
+## Unattended password login
+
+For a password-enabled service account, supply a private single-line password file, readable only by the installation user (mode 0600 or 0400). Provision it through your secret manager inside `.state`. Keep the password out of the command line, logs and `.env`. In a new private installation directory prepare `.env` with the site and both login settings below, then run `./setup`. For an existing installation, upgrade, run `./setup stop`, add only the login settings for the same account, and run `./setup start`. For multiple installations choose a unique Compose project name and loopback port.
+
+```dotenv
+PENPOT_BASE_URL=https://design.example.org/penpot/
+PENPOT_LOGIN_EMAIL=agent@example.org
+PENPOT_LOGIN_PASSWORD_FILE=.state/penpot-password
+```
+
+Check `./setup status`. This mode adds a profile check before authenticated backend requests and editor use. The gateway shares concurrent checks and signs in on demand if the session is missing or expired. A failed password login has a one-minute cooldown. Network failures, permission denials and account mismatches do not prompt password retries. Renewal never replays edits, changes client privileges or enables MCP automatically. Use `./setup enable-edit` explicitly. SSO and MFA challenges require separate handling.
+
+Runtime renewals stay in memory. The read-only mount and pinned session file are unchanged. After restart the gateway rechecks that file and signs in again if needed. Each editor confirms saves before reopening with renewed cookies, which resets temporary Plugin storage. Replace the password file for the next sign-in. Use `./setup login` to refresh the stored session immediately. Remove both settings and restart before switching accounts. With native Node or manual Compose the same options work for the gateway and the login helper.
+
 ## Choosing an editing mode
 
 Check `./setup status` for the edit credential's batch mode. The default `auto` assumes every writer uses this gateway. Eligible layer edits, fixed boards and new simple Flex boards can bypass Chromium. Check the [routing limits](agent-guide.md#choose-one-route-for-the-batch). Ask your agent to preview the batch with `dryRun` and use the reviewed version on submission.

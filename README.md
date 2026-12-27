@@ -34,6 +34,8 @@ Timings cover tool calls and exclude AI inference time. [Full charts and test co
 
 You’ll need Docker Engine, the Compose plugin, Bash and `flock` on a Linux host, plus a Penpot account that supports password login. The host needs no separate installation of Node.js, a browser or a desktop environment. The setup wizard cannot sign in automatically to sites that require SSO or MFA.
 
+For private certificates or unattended password renewal, see the [Linux guide](docs/linux.md#private-certificate-authorities).
+
 From the source checkout or the extracted Linux bundle, run the setup wizard.
 
 ```bash

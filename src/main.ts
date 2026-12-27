@@ -1,7 +1,8 @@
+import { autoLogin } from './auto-login.js';
 import { configureTrust } from './trust.js';
 import { startControl } from './control.js';
 import { RecoveryJournal } from './recovery.js';
-import { managedAccess } from './access.js';
+import { loadPolicy, managedAccess } from './access.js';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -20,12 +21,13 @@ async function main() {
   if (!process.env.PLAYWRIGHT_BROWSERS_PATH && existsSync('.runtime/browsers')) process.env.PLAYWRIGHT_BROWSERS_PATH = resolve('.runtime/browsers');
   const config = loadConfig();
   const roots = await configureTrust();
+  const policy = process.env.GATEWAY_ACCESS_FILE || (existsSync('.state/clients.json') ? '.state/clients.json' : undefined);
+  const login = autoLogin(config.baseUrl, config.storageState, policy ? (await loadPolicy(policy, config.baseUrl)).profileId : undefined);
   const diagnostics = new Diagnostics(config.diagnostics ? record => console.error(JSON.stringify(record)) : undefined);
-  const gateway = new Gateway(() => new HeadlessAdapter(config, diagnostics, roots), config.baseUrl, config.idleMs, diagnostics, config.maxWorkers, new BackendReader(config, diagnostics),
+  const gateway = new Gateway(() => new HeadlessAdapter(config, diagnostics, roots, login), config.baseUrl, config.idleMs, diagnostics, config.maxWorkers, new BackendReader(config, diagnostics, fetch, login),
     new RecoveryJournal(config.baseUrl,process.env.GATEWAY_RECOVERY_DIR || resolve(dirname(config.storageState),'recovery')));
   let closeTransport: () => Promise<void>;
   let mcp: ReturnType<typeof createMcpServer> | undefined;
-  const policy = process.env.GATEWAY_ACCESS_FILE || (existsSync('.state/clients.json') ? '.state/clients.json' : undefined);
   if (process.argv.includes('--http')) {
     const token = policy ? await managedAccess(policy, config.baseUrl, config.storageState)
       : (await readFile(process.env.GATEWAY_TOKEN_FILE || '.state/gateway-token', 'utf8')).trim();

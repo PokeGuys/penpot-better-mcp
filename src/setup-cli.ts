@@ -1,3 +1,4 @@
+import { autoLogin } from './auto-login.js';
 import { configureTrust } from './trust.js';
 import { BackendReader } from './backend-reader.js';
 import { createHash, randomBytes } from 'node:crypto';
@@ -44,6 +45,17 @@ async function initializeSite() {
 
 async function login(site: string, policy?: Policy, destination = session) {
   const useExisting = existsSync(session) && action !== 'login' && action !== 'switch-account';
+  const automatic = autoLogin(site, useExisting ? session : undefined, policy?.profileId);
+  if (automatic) {
+    if (action === 'switch-account')
+      stop('Disable automatic login and restart before switching accounts.');
+    hint = message('Check the configured site, email, password file (0600) and account.',
+      '請核對站點、電子郵件、密碼檔（0600）及原登入帳號。');
+    const { state, identity } = await automatic.ensure();
+    // Only the initial setup and explicit login may change the pinned seed.
+    if (!policy || destination !== session) await privateFile(destination, JSON.stringify(state));
+    return identity;
+  }
   if (useExisting) {
     const api = await request.newContext({ storageState: session });
     try {
@@ -222,7 +234,8 @@ async function setup() {
       '無法啟用官方整合，請檢查 Penpot 權限或執行 ./setup login。'
     );
     hint = enableHint;
-    const api = await request.newContext({ storageState: session });
+    const automatic = autoLogin(site, session, policy.profileId);
+    const api = await request.newContext({ storageState: (await automatic?.ensure())?.state ?? session });
     try {
       const identity = await profile(api, site);
       if (policy.profileId !== identity.id) stop('Login changed. Sign in with the original account.');
@@ -239,7 +252,7 @@ async function setup() {
           '無法讀取此設計，請核對編輯器連結。尚未啟用編輯。'
         );
         const target = parseDocument(link, site);
-        const reader = new BackendReader({ baseUrl: site, storageState: session, timeoutMs: 30000 });
+        const reader = new BackendReader({ baseUrl: site, storageState: session, timeoutMs: 30000 }, undefined, fetch, automatic);
         const result = await reader.read(target);
         const part = result.content[0];
         if (part.type !== 'text') stop(hint);

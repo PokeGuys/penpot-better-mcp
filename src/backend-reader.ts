@@ -1,3 +1,4 @@
+import type { AutoLogin } from './auto-login.js';
 import { siteUrl } from './site.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
@@ -43,6 +44,7 @@ export interface SavedDocumentReader {
   read(target: DocumentTarget, options?: ReadOptions): Promise<CallToolResult>;
   readFill?(target: DocumentTarget, shapeId: string, snapshotId?: string): Promise<CallToolResult>;
   list?(options?: ListOptions): Promise<CallToolResult>;
+  readonly automaticLogin?: boolean;
   checkLogin?(): Promise<void>;
   invalidate?(fileId:string):void;
   clear(): void;
@@ -166,7 +168,8 @@ export class BackendReader implements SavedDocumentReader {
   private readonly waiting: (() => void)[] = [];
   readonly changes: ChangeStore;
   constructor(private readonly config: Pick<Config, 'baseUrl' | 'storageState' | 'timeoutMs'> & Partial<Pick<Config, 'writeMode'>>,
-    private readonly diagnostics = new Diagnostics(), private readonly fetcher: typeof fetch = fetch) {
+    private readonly diagnostics = new Diagnostics(), private readonly fetcher: typeof fetch = fetch,
+    private readonly login?: AutoLogin) {
     this.changes = {
       writeMode: config.writeMode ?? 'auto',
       snapshot: target => this.bounded(() => this.diagnostics.span('backendMs', () => this.snapshot(target))),
@@ -206,18 +209,23 @@ export class BackendReader implements SavedDocumentReader {
     this.cacheBytes += value.raw.length;
   }
   private async cookieHeader(url: URL): Promise<string> {
-    let cookies: Cookie[];
+    const cookies: Cookie[] = this.login ? (await this.login.ensure()).state.cookies : await this.sessionCookies();
+    return this.matchCookies(url, cookies);
+  }
+  private async sessionCookies(): Promise<Cookie[]> {
     try {
       const info = await stat(this.config.storageState);
       if (!info.isFile()) throw new Error();
       if (process.platform !== 'win32' && (info.mode & 0o077)) throw new GatewayError('INSECURE_SESSION', 'Set the session file permissions to 0600.');
       const state = JSON.parse(await readFile(this.config.storageState, 'utf8'));
       if (!Array.isArray(state.cookies)) throw new Error();
-      cookies = state.cookies;
+      return state.cookies;
     } catch (error) {
       if (error instanceof GatewayError) throw error;
       throw new GatewayError('AUTH_REQUIRED', 'Create or renew the local Penpot login session first.');
     }
+  }
+  private matchCookies(url: URL, cookies: Cookie[]) {
     const now = Date.now() / 1000;
     const matches = cookies.filter(c => c && typeof c.domain === 'string' && typeof c.path === 'string'
       && typeof c.name === 'string' && typeof c.value === 'string' && !c.partitionKey
@@ -358,7 +366,9 @@ export class BackendReader implements SavedDocumentReader {
     }
   }
 
+  get automaticLogin() { return !!this.login; }
   async checkLogin(): Promise<void> {
+    if (this.login) { await this.login.ensure(); return; }
     await this.bounded(() => this.request('get-profile', {}, ({ raw }) => {
       const user = parseJson(raw);
       if (!object(user) || !identifier.safeParse(user.id).success || !user.email || user.id === rootId)

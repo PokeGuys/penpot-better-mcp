@@ -19,6 +19,8 @@ services:
     shm_size: 1gb
     ports: ["127.0.0.1:${GATEWAY_PORT:-4545}:3000"]
     environment:
+      PENPOT_LOGIN_EMAIL: ${PENPOT_LOGIN_EMAIL:-}
+      PENPOT_LOGIN_PASSWORD_FILE: ${PENPOT_LOGIN_PASSWORD_FILE:-}
       PENPOT_CA_FILE: ${PENPOT_CA_FILE:-}
       PENPOT_BASE_URL: ${PENPOT_BASE_URL:?Set PENPOT_BASE_URL in .env}
       PENPOT_STORAGE_STATE: /app/.state/session.json
@@ -57,6 +59,8 @@ services:
     user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
     entrypoint: ["node", "dist/auth-cli.js"]
     environment:
+      PENPOT_LOGIN_EMAIL: ${PENPOT_LOGIN_EMAIL:-}
+      PENPOT_LOGIN_PASSWORD_FILE: ${PENPOT_LOGIN_PASSWORD_FILE:-}
       PENPOT_CA_FILE: ${PENPOT_CA_FILE:-}
       PENPOT_BASE_URL: ${PENPOT_BASE_URL:?Set PENPOT_BASE_URL in .env}
       GATEWAY_HTTP_URL: ${GATEWAY_HTTP_URL:-http://127.0.0.1:${GATEWAY_PORT:-4545}/mcp}

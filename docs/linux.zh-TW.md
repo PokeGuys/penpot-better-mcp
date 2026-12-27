@@ -22,6 +22,20 @@
 
 登入工具與 Gateway 會把這些 CA 加入程序信任清單，背景 Chromium 使用獨立的暫存 NSS 資料庫。只加入對這些程序造訪的所有 HTTPS 主機都能信任的 CA。請勿放入站點伺服器憑證或私鑰。登入失敗時檢查憑證鏈、網域和檔案權限。原生部署啟用此選項需 Node 22.19+ 或 24.5+，Linux Chromium 另需 `libnss3-tools`，Docker 映像已備妥。
 
+## 無人值守登入與續期
+
+支援密碼登入的服務帳號可選用這個模式。用機密管理工具在 `.state` 內準備只含一行密碼的檔案，僅安裝者能讀取（0600 或 0400）。請勿在指令列、日誌或 `.env` 寫入密碼。新安裝可先在私人目錄準備下列 `.env`，核對站點與帳號後執行 `./setup`。既有安裝先升級，執行 `./setup stop`，在原設定加入同帳號的兩個登入選項，再執行 `./setup start`。有多個安裝時請分別指定 Compose 專案名稱與本機連接埠。
+
+```dotenv
+PENPOT_BASE_URL=https://design.example.org/penpot/
+PENPOT_LOGIN_EMAIL=agent@example.org
+PENPOT_LOGIN_PASSWORD_FILE=.state/penpot-password
+```
+
+用 `./setup status` 檢查。此模式在後端請求和使用編輯器前增加帳號查詢，同時進來的查詢共用結果。登入狀態缺失或過期時自動登入，失敗後等一分鐘才允許再試。網路問題、檔案權限不足或帳號不符不會觸發密碼重試。續期不重送寫入、不更改 client 權限，也不會自動啟用官方 MCP。需要編輯時另行執行 `./setup enable-edit`。無法自動處理 SSO 或 MFA。
+
+執行期間的新 Session 只保留在記憶體，維持原本的唯讀掛載與登入檔綁定。重啟後重新檢查登入檔，必要時再次登入。各編輯器須先確認儲存才能用新 Cookie 重開，重開會清除外掛暫存。替換密碼檔後下次登入生效，若要立即更新磁碟上的登入檔可用 `./setup login`。切換帳號前請移除兩項登入設定並重啟。原生 Node 及手動 Compose 的 Gateway 與登入工具也支援這兩個選項。
+
 ## 選擇編輯方式
 
 用 `./setup status` 查看編輯連線的批次模式。預設 `auto` 適合所有 Agent 都連到同一個服務的情況。符合條件的圖層修改、固定畫板和新建簡易 Flex 畫板可免開瀏覽器，詳見[選路限制](agent-guide.zh-TW.md#選擇整批的執行方式)。讓 AI 先以 `dryRun` 預覽，再依確認的文件版本送出。

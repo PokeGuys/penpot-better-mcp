@@ -211,6 +211,16 @@ try {
   assert.match(setup('stop'), /Gateway drained/);
   setup('start');
   assert.match(setup('status'), /Saved reads • ok/);
+  setup('stop');
+  writeFileSync(local('.state/password'), fixtureAccount.password, { mode: 0o600 });
+  writeFileSync(local('.env'), initial[0] + 'PENPOT_LOGIN_EMAIL=' + fixtureAccount.email +
+    '\nPENPOT_LOGIN_PASSWORD_FILE=.state/password\n');
+  setup('start');
+  assert.match(setup('status'), /Automatic login enabled/);
+  setup('login');
+  assert.match(setup('status'), /Saved reads • ok/);
+  assert.equal(JSON.parse(snapshot()[2]).clients[0].token, JSON.parse(initial[2]).clients[0].token);
+  console.log('PASS password file sign-in with a read-only gateway mount and unchanged client token');
   console.log('PASS repeatable setup, protected export, offline official server, shared stdio, live revocation');
 } catch (error) {
   execFileSync('docker', ['compose', '-p', project, 'logs', '--tail', '20', 'gateway'], { cwd: dir, stdio: 'inherit' });

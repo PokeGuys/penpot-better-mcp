@@ -1,3 +1,4 @@
+import type { AutoLogin } from './auto-login.js';
 import { launchChromium } from './trust.js';
 import { siteUrl } from './site.js';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -60,7 +61,8 @@ export class HeadlessAdapter implements DesignAdapter {
   private readonly files = new Map<string, FileState>();
   private readonly bindings = new WeakMap<DocumentTarget, Binding>();
   constructor(private readonly config: Config, private readonly diagnostics = new Diagnostics(),
-    private readonly roots: string[] = []) {}
+    private readonly roots: string[] = [], private readonly login?: AutoLogin) {}
+  private generation?: number;
 
   private get page() { return this.editor?.page; }
   get hasResources() { return !!(this.browser || this.context || this.client || this.sockets.size); }
@@ -176,19 +178,26 @@ export class HeadlessAdapter implements DesignAdapter {
   }
 
   private async launch() {
+    const login = await this.login?.ensure();
+    // Stay in the worker's queue. Never discard a live editor or its pending
+    // saves when a different file or client has already renewed the login.
+    if (login && this.context && this.generation !== login.generation) await this.close();
     if (this.context && this.browser?.isConnected()) return;
     if (this.browser || this.context) await this.close(true);
-    const info = await stat(this.config.storageState).catch(() => null);
-    if (!info || !info.isFile()) throw new GatewayError('AUTH_REQUIRED', 'Run ./setup login for a managed server, or renew the manual Penpot login.');
-    if (process.platform !== 'win32' && (info.mode & 0o077)) throw new GatewayError('INSECURE_SESSION', 'Set the session file permissions to 0600.');
+    if (!login) {
+      const info = await stat(this.config.storageState).catch(() => null);
+      if (!info || !info.isFile()) throw new GatewayError('AUTH_REQUIRED', 'Run ./setup login for a managed server, or renew the manual Penpot login.');
+      if (process.platform !== 'win32' && (info.mode & 0o077)) throw new GatewayError('INSECURE_SESSION', 'Set the session file permissions to 0600.');
+    }
     const browser = await launchChromium({ headless: true,
       // The gateway drains accepted operations before closing browsers. The
       // Playwright defaults would close them immediately on these signals.
       handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
       args: ['--disable-background-timer-throttling', '--disable-renderer-backgrounding'] }, this.roots);
     try {
-      const context = await browser.newContext({ storageState: this.config.storageState, locale: 'en-US', viewport: { width: 1440, height: 1000 } });
+      const context = await browser.newContext({ storageState: login?.state ?? this.config.storageState, locale: 'en-US', viewport: { width: 1440, height: 1000 } });
       await this.routeMcp(context);
+      this.generation = login?.generation;
       this.browser = browser; this.context = context;
       this.diagnostics.lifecycle('browser_started');
       browser.on('disconnected', () => { if (this.browser === browser && this.editor) this.markLost(this.editor); });
@@ -515,6 +524,7 @@ return gatewayValue;` });
     this.assertCertain(source);
     // The explicit destination supersedes the source handle's page. An older
     // handle in this file should not force a reload of its original page first.
+    if (this.login && this.editor?.ready && !this.editor.lost) await this.launch();
     if (!this.editor?.ready || this.editor.lost || this.editor.target.fileId !== source.fileId) await this.activate(source, 'execute');
     this.assertCertain(source);
     const result = await this.selectPage(source, target);

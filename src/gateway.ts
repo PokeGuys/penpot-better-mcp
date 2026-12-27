@@ -263,9 +263,10 @@ export class Gateway implements GatewayApi {
     const upstream = await upstreamCheck;
     const worker = file ? this.workers.get(this.key(file.fileId)) : undefined;
     const recovery = file && access === 'ok' ? this.journal?.currentBlock(file.fileId) : undefined;
-    return {login, read, upstream, writeMode: this.reader?.changes?.writeMode, editor: worker?.adapter.editorStatus ?? 'unchecked',
+    return {login, read, upstream, automaticLogin: !!this.reader?.automaticLogin, writeMode: this.reader?.changes?.writeMode, editor: worker?.adapter.editorStatus ?? 'unchecked',
       fileRead: access, fileEdit: canEdit, recovery, browsers: this.pool.residentCount, pending: Math.max(0, this.pending - 1),
-      ...(login === 'AUTH_REQUIRED' ? {next:'Run ./setup login on the server.'}
+      ...(this.reader?.automaticLogin && login !== 'ok' ? {next:'Check automatic login settings, account, network and password file. Do not share credentials.'}
+        : login === 'AUTH_REQUIRED' ? {next:'Run ./setup login on the server.'}
         : upstream !== 'ok' && read === 'ok' ? {next:'Saved reads are available. Check ./setup status before using browser tools.'} : {})};
   }
   private async prepareManagement() {

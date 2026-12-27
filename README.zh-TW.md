@@ -34,6 +34,8 @@ Penpot Better MCP 是架在 Linux 主機上的 MCP Gateway。它會從編輯器�
 
 在 Linux 主機準備 Docker Engine、Compose 外掛、Bash 和 `flock`，並備妥可用密碼登入的 Penpot 帳號。主機無須另裝 Node.js、瀏覽器或桌面環境。若站點僅接受 SSO 或 MFA 登入，安裝精靈目前無法自動登入。
 
+私有 CA 與自動登入續期請見 [Linux 安裝指南](docs/linux.zh-TW.md#私有-ca)。
+
 進入原始碼目錄或解壓縮後的 Linux 發行包，執行以下指令。
 
 ```bash

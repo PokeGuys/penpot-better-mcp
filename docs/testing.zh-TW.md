@@ -76,3 +76,7 @@ docker compose --env-file .env.example -f test/compose.yaml --profile faults dow
 ## 私有 CA
 
 依[隔離測試指令](testing.md#private-ca)建立臨時 HTTPS 站點及憑證，核對登入、後端讀取和真實 Chromium 的信任設定，並驗證網域不符會被拒絕。
+
+## 無人值守登入與續期
+
+在隔離的 2.20.0 測試站與開發用官方 MCP 啟動後執行 `npm run test:auto-login`，驗證無人值守安裝、真實登出、續期及常駐編輯器重開。只會登出測試自行建立的臨時登入。

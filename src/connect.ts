@@ -140,6 +140,7 @@ async function main() {
       if (data) {
         console.log('MCP • ' + data.connection + ' • ' + name + ' • ' + data.access);
         console.log('Login • ' + data.login + '   Saved reads • ' + data.read + '   Official MCP • ' + data.upstream);
+        if (data.automaticLogin) console.log(message('Automatic login enabled', '已啟用自動登入'));
         console.log('Browsers • ' + data.browsers + '   Active or queued • ' + data.pending);
         if (data.writeMode && selected.role === 'edit')
           console.log(data.writeMode === 'browser'

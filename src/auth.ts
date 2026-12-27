@@ -4,6 +4,8 @@ import { dirname } from 'node:path';
 import type { APIRequestContext, BrowserContext } from 'playwright';
 import { siteUrl } from './site.js';
 
+export class SessionExpired extends Error {}
+
 type LoginContext = BrowserContext | APIRequestContext;
 
 async function rpc(context: LoginContext, baseUrl: string, name: string, data: object = {}) {
@@ -11,12 +13,14 @@ async function rpc(context: LoginContext, baseUrl: string, name: string, data: o
   const response = await api.post(siteUrl(baseUrl, 'api/rpc/command/' + name).href, {
     data, headers: { Accept: 'application/json' }, timeout: 30_000, maxRedirects: 0,
   });
+  if (name === 'get-profile' && response.status() === 401) throw new SessionExpired();
   if (!response.ok()) throw new Error(`Penpot rejected ${name} (HTTP ${response.status()}).`);
   return response;
 }
 
 export async function profile(context: LoginContext, baseUrl: string) {
   const user = await (await rpc(context, baseUrl, 'get-profile')).json();
+  if (user?.id === '00000000-0000-0000-0000-000000000000') throw new SessionExpired();
   if (!user?.id || typeof user.email !== 'string' || !user.email) throw new Error('Sign in again.');
   return { id: String(user.id), email: user.email as string, mcpEnabled: !!user.props?.mcpEnabled };
 }

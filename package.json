@@ -14,6 +14,7 @@
     "dev": "tsx src/main.ts",
     "check": "tsc -p tsconfig.check.json",
     "test": "tsx --test test/*.test.ts",
+    "test:auto-login": "npm run build && tsx test/auto-login.ts",
     "test:setup": "tsx test/setup-linux.ts",
     "test:acceptance": "npm run build && tsx test/e2e.ts && tsx test/multi-client.ts && tsx test/coordination.ts",
     "test:editor": "tsx test/editor.ts",

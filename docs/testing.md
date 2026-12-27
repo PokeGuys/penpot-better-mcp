@@ -81,3 +81,7 @@ The following isolated test creates a temporary HTTPS server and certificates. I
 docker build -t pbm:ca-test .
 docker run --rm --network none --user 1000:1000 --entrypoint node -v "$PWD/test/private-ca.mjs:/app/test/private-ca.mjs:ro" pbm:ca-test test/private-ca.mjs
 ```
+
+## Unattended password login
+
+On the isolated 2.20.0 fixture with the development sidecar, run `npm run test:auto-login` for unattended setup, real logout, session renewal and warm editor replacement. The test signs out only its own temporary login.
