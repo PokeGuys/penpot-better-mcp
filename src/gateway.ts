@@ -14,6 +14,7 @@ export type GatewayApi = Pick<DocumentWorker, 'open' | 'openPage' | 'inspect' | 
   read?: (url: string, options?: ReadOptions) => ReturnType<SavedDocumentReader['read']>;
   exportSavedFill?: (url: string, shapeId: string, pageId?: string, snapshotId?: string) => ReturnType<SavedDocumentReader['read']>;
   list?: SavedDocumentReader['list'];
+  createFile?: SavedDocumentReader['createFile'];
   apply?: (input: BatchInput, signal?: AbortSignal) => ReturnType<DocumentWorker['applyBatch']>;
   queuedByUrl?: (url: string, queueId: string, cancel: boolean) => unknown;
   queued?: (handle: string, queueId:string, cancel:boolean) => unknown;
@@ -36,6 +37,7 @@ export class Gateway implements GatewayApi {
   private maintenance?: Promise<unknown>;
   readonly apply?: GatewayApi['apply'];
   readonly list?: SavedDocumentReader['list'];
+  readonly createFile?: SavedDocumentReader['createFile'];
   constructor(private readonly createAdapter: (fileId?: string) => DesignAdapter, private readonly baseUrl: string,
     private readonly idleMs = 600_000, private readonly diagnostics = new Diagnostics(), maxWorkers = 2,
     private readonly reader?: SavedDocumentReader,
@@ -53,6 +55,14 @@ export class Gateway implements GatewayApi {
             [...this.workers.values()].some(e => e.fileId === fileId && e.adapter.hasResources)));
       };
     }
+    const create = reader?.createFile?.bind(reader);
+    if (create) this.createFile = (input, signal) => {
+      const run = () => this.diagnostics.run('create_file', performance.now(), 0, () => create(input, signal));
+      if (input.dryRun === true) return this.admit('create_file', run);
+      // New IDs cannot invalidate existing handles. Serialize management
+      // mutations and check outstanding saves without retiring unrelated editors.
+      return this.exclusive(async () => { await this.prepareManagement(); return run(); });
+    };
     const list = reader?.list?.bind(reader);
     if (list) {
       this.list = (options: ListOptions = {}) => this.admit('list_documents', () =>
@@ -190,13 +200,7 @@ export class Gateway implements GatewayApi {
     if (options.scope==='management') return this.exclusive(async()=>{
       const entry=this.target(handle);
       await this.journal?.assertReady(entry.fileId);
-      const entries=[...this.workers.values()];
-      // Drain every prior save, even for files not named by the script.
-      for (const item of entries) {
-        await item.disposing;
-        if (this.workers.has(item.key)) await item.worker.drainEditor();
-      }
-      await this.journal?.assertManagementReady();
+      await this.prepareManagement();
       try { return await entry.worker.execute(handle, code, 'wait', options); }
       finally {
         this.reader?.clear();
@@ -263,6 +267,13 @@ export class Gateway implements GatewayApi {
       fileRead: access, fileEdit: canEdit, recovery, browsers: this.pool.residentCount, pending: Math.max(0, this.pending - 1),
       ...(login === 'AUTH_REQUIRED' ? {next:'Run ./setup login on the server.'}
         : upstream !== 'ok' && read === 'ok' ? {next:'Saved reads are available. Check ./setup status before using browser tools.'} : {})};
+  }
+  private async prepareManagement() {
+    for (const item of [...this.workers.values()]) {
+      await item.disposing;
+      if (this.workers.has(item.key)) await item.worker.drainEditor();
+    }
+    await this.journal?.assertManagementReady();
   }
   private async exclusive<T>(task:()=>Promise<T>):Promise<T> {
     if (this.stopping || this.maintenance) throw new GatewayError('BUSY','Wait for the active maintenance operation to finish.');

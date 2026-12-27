@@ -10,6 +10,12 @@ Call `read_document({url})` for saved pages and counts. For `view:"shapes"` sele
 
 Read-only credentials also have `gateway_status({url})`. Check both client access and Penpot file permissions. An unchecked editor is normal before opening a file. If editing is necessary, explain the requested change and ask the server owner to authorize the client separately. Never grant yourself access or confirm recovery.
 
+## Start with an empty project
+
+Use `list_documents({})` for teams and `list_documents({teamId})` for projects. With edit permission, call `create_file({teamId, projectId, name, dryRun:true})` to check the destination and count visible files with the same name. Preview does not guarantee permission to create. After approval, pass the same values with `dryRun:false` (the default). The name must be 1–250 characters. There is no implicit project.
+
+Creation waits for previous work and requires pending recovery to be resolved. It preserves existing handles. Penpot assigns the ID. The gateway checks the saved file and returns `fileId`, `pageId`, `snapshotId` and `url` without opening Chromium. Use that URL with `read_document` or `apply_changes`. If the reply is lost or you see `CREATE_UNCONFIRMED`, inspect `list_documents({teamId, projectId})` and compare IDs before deciding what to do. Names can repeat. Never retry automatically.
+
 ## Batch edits
 
 Editors can call `apply_changes` directly by URL. Check shape IDs, values, page and version with `read_document`. Replace the example URL and UUIDs with real ones. The tool uses `pageId`, then the URL page, then the first page. Conflicting page IDs are rejected.

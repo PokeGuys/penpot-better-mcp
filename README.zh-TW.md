@@ -121,6 +121,7 @@ PENPOT_SETUP_LANG=zh-TW ./setup
 | `list_documents` | 列出團隊、專案、檔案與連結。支援跨專案搜尋與同名檔案路徑 |
 | `read_document` | 直接讀取已儲存的摘要、圖形、統計、設計 token、頁面或物件子樹 |
 | `gateway_status` | 檢查登入、讀取、官方 MCP、瀏覽器、佇列及選填檔案權限 |
+| `create_file` | 在指定團隊與專案預覽或建立空白檔，回傳讀回確認的編輯器連結 |
 | `apply_changes` | 使用文件連結預覽或執行批次修改。支援建立畫板、矩形、文字、元件實例及更新圖層 |
 | `open_document`、`inspect_document`、`open_page` | 依連結開啟背景編輯器、查看能力、切換到指定頁面 |
 | `high_level_overview`、`penpot_api_info` | 查詢官方 Plugin API 用法 |

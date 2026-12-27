@@ -31,7 +31,14 @@ export const listOptionsSchema = z.object({
   limit: z.number().int().min(1).max(200).default(100),
 });
 export type ListOptions = z.input<typeof listOptionsSchema>;
+export const createFileSchema = z.strictObject({
+  teamId: identifier, projectId: identifier,
+  name: z.string().trim().min(1).max(250).regex(/^[^\x00-\x1f\x7f]+$/),
+  dryRun: z.boolean().default(false),
+});
+export type CreateFileInput = z.input<typeof createFileSchema>;
 export interface SavedDocumentReader {
+  createFile?(input: CreateFileInput, signal?: AbortSignal): Promise<CallToolResult>;
   readonly changes?: ChangeStore;
   read(target: DocumentTarget, options?: ReadOptions): Promise<CallToolResult>;
   readFill?(target: DocumentTarget, shapeId: string, snapshotId?: string): Promise<CallToolResult>;
@@ -40,11 +47,11 @@ export interface SavedDocumentReader {
   invalidate?(fileId:string):void;
   clear(): void;
 }
-type ReadCommand = 'search-files' | 'get-file-stats' | 'get-file-tokens' | 'get-page' | 'get-profile' | 'get-file' | 'get-teams' | 'get-projects' | 'get-project-files';
+type ReadCommand = 'get-project' | 'search-files' | 'get-file-stats' | 'get-file-tokens' | 'get-page' | 'get-profile' | 'get-file' | 'get-teams' | 'get-projects' | 'get-project-files';
 interface Cookie { name: string; value: string; domain: string; path: string; secure: boolean; expires: number; partitionKey?: string; }
 type ObjectData = Record<string, unknown>;
 interface PageData { id: string; name: string; objects: Record<string, ObjectData>; }
-interface FileData { teamId?: string; version?: number; permissions?: { canEdit?: boolean }; id: string; name: string; revn: number; vern: number; data: { pages: string[]; pagesIndex: Record<string, PageData> }; }
+interface FileData { projectId?: string; teamId?: string; version?: number; permissions?: { canEdit?: boolean }; id: string; name: string; revn: number; vern: number; data: { pages: string[]; pagesIndex: Record<string, PageData> }; }
 interface BackendResponse {
   raw: Buffer;
   etag: string;
@@ -443,6 +450,68 @@ export class BackendReader implements SavedDocumentReader {
       return outputJson({ source: 'backend', kind, teamId, projectId, ...page });
     }));
   }
+  async createFile(input: CreateFileInput, signal?: AbortSignal): Promise<CallToolResult> {
+    const parsed = createFileSchema.safeParse(input);
+    if (!parsed.success) throw new GatewayError('INVALID_FILE', 'Specify a team, project and file name (1–250 characters).');
+    const { teamId, projectId, name, dryRun } = parsed.data;
+    return this.bounded(() => this.diagnostics.span('backendMs', async () => {
+      const projectName = await this.request('get-project', { id: projectId }, ({ raw }) => {
+        const p = parseJson(raw);
+        if (!object(p) || p.id !== projectId || p.teamId !== teamId || p.deletedAt || typeof p.name !== 'string')
+          throw new GatewayError('PROJECT_MISMATCH', 'Check the team and active project with list_documents. No file was created.');
+        return p.name;
+      });
+      const destination = { teamId, projectId, projectName, name };
+      if (dryRun) {
+        const files = await this.request('get-project-files', { projectId }, activeEntries);
+        const sameNameCount = files.filter(f => f.projectId === projectId && f.name === name).length;
+        return outputJson({ ...destination, dryRun, sameNameCount });
+      }
+      const endpoint = siteUrl(this.config.baseUrl, 'api/rpc/command/create-file');
+      const cookie = await this.cookieHeader(endpoint);
+      if (signal?.aborted) throw new GatewayError('CANCELLED', 'No file was created.');
+      // Penpot chooses the file ID. Losing the reply is ambiguous even if a
+      // later listing contains a match, because names need not be unique.
+      let fileId: string | undefined;
+      try {
+        this.diagnostics.count('backendCalls');
+        const response = await this.fetcher(endpoint, {
+          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(this.config.timeoutMs),
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json', Cookie: cookie },
+          body: JSON.stringify({ projectId, name }),
+        });
+        if (response.status !== 200) {
+          await response.body?.cancel();
+          if ([401, 403, 404].includes(response.status))
+            throw new GatewayError('EDIT_DENIED', 'Check Penpot login and project edit access.');
+          if ([400, 409, 413, 422, 429].includes(response.status))
+            throw new GatewayError('WRITE_REJECTED', 'Penpot rejected file creation.', false, { status: response.status });
+          throw new Error();
+        }
+        const raw = await this.download(response);
+        this.diagnostics.bytes(raw.length);
+        const ack = parseJson(raw);
+        if (!object(ack) || ack.teamId !== teamId || ack.projectId !== projectId || ack.name !== name ||
+            typeof ack.id !== 'string' || ack.id === rootId || !identifier.safeParse(ack.id).success) throw new Error();
+        const createdId = ack.id;
+        fileId = createdId;
+        const url = this.workspaceLink(teamId, fileId);
+        return await this.request('get-file', { id: fileId }, entry => {
+          const file = parseFile(entry.raw, createdId);
+          const pageId = file.data.pages[0];
+          if (file.projectId !== projectId || file.teamId !== teamId || file.name !== name ||
+              !identifier.safeParse(pageId).success || pageId === rootId) throw new Error();
+          return outputJson({ ...destination, dryRun, fileId, url, pageId, snapshotId: entry.snapshotId });
+        }, 'fresh');
+      } catch (error) {
+        if (error instanceof GatewayError && ['EDIT_DENIED', 'WRITE_REJECTED'].includes(error.code)) throw error;
+        throw new GatewayError('CREATE_UNCONFIRMED',
+          'The file may exist. Check list_documents in this project before creating another file.', true,
+          { teamId, projectId, ...(fileId ? { fileId } : {}) });
+      }
+    }));
+  }
+
   private workspaceLink(teamId: string, fileId: string) {
     const url = new URL(this.config.baseUrl);
     url.hash = '/workspace?' + new URLSearchParams({ 'team-id': teamId, 'file-id': fileId });

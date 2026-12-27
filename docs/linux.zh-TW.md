@@ -14,6 +14,8 @@
 
 **預設唯讀。** 試讀不建立圖形，無須瀏覽器或官方 MCP 服務。此時官方 MCP 顯示 unavailable 屬正常情況。首次要編輯時執行 `./setup enable-edit`，可貼上連結核對檔案與權限。確認站點、帳號與工具名稱後，輸入 EDIT。啟用後可透過官方 Plugin 修改或刪除這個帳號有權管理的其他檔案、專案及團隊。預覽的檔案沒有縮小授權範圍。請先要求 AI 確認頁面與原有內容，再同意具體修改。
 
+有團隊與專案但還沒有設計檔時，可在授權編輯後讓 Agent 使用 `create_file` 建立第一份空白設計。
+
 ## 私有 CA
 
 自架 HTTPS 站點可在首次安裝前用 `mkdir -p -m 700 .state` 建立私人目錄，把管理者提供的 PEM 格式 CA 憑證放入 `.state/penpot-ca.pem`。執行 `PENPOT_CA_FILE=.state/penpot-ca.pem ./setup`，精靈會記住路徑。既有安裝先升級，執行 `./setup stop`，在 `.env` 加入上述設定再執行 `./setup start`。換憑證後請重啟，刪除設定後重啟即可恢復預設信任。

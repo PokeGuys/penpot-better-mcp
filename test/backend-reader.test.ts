@@ -22,12 +22,12 @@ const makeFile = (count = 3, fileId = id(1)) => ({id:fileId,name:'Fixture',revn:
 ])}}}});
 const response = (file = makeFile(), etag = '"v1"') => new Response(JSON.stringify(file), {headers:{'content-type':'application/json',...(etag?{etag}:{})}});
 const code = (expected: string) => (error: unknown) => error instanceof GatewayError && error.code === expected;
-async function fixture(fetcher: typeof fetch) {
+async function fixture(fetcher: typeof fetch, baseUrl = base) {
   const dir = await mkdtemp(join(tmpdir(),'penpot-reader-test-')), storageState = join(dir,'session.json');
   const session = (cookies: unknown[]) => writeFile(storageState,JSON.stringify({cookies}),{mode:0o600});
   await session([cookie]);
   const records: Record<string,unknown>[] = [], diagnostics = new Diagnostics(r=>records.push(r));
-  const reader = new BackendReader({baseUrl:base,storageState,timeoutMs:1000},diagnostics,fetcher);
+  const reader = new BackendReader({baseUrl,storageState,timeoutMs:1000},diagnostics,fetcher);
   return {reader,session,storageState,diagnostics,records,close:async()=>{reader.clear();await rm(dir,{recursive:true,force:true});}};
 }
 
@@ -504,4 +504,55 @@ test('saved fill fails closed on corrupt, oversized, redirected or revoked respo
   await fails('SNAPSHOT_CHANGED');
   confirm = () => new Response(null, { status: 403 });
   await fails('DOCUMENT_UNAVAILABLE');
+});
+
+test('blank file creation checks the destination, previews duplicates and verifies the saved file without a browser', async t => {
+  const teamId = id(0), projectId = id(3), input = { teamId, projectId, name: ' Fixture ' };
+  const file = { ...makeFile(0), teamId, projectId };
+  const writes: unknown[] = [];
+  let mode = '';
+  const f = await fixture(async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    assert(path.startsWith('/design/api/rpc/command/'));
+    assert.equal(init?.redirect, 'error');
+    assert.equal(new Headers(init?.headers).get('cookie'), 'auth-token=synthetic-session');
+    const args = JSON.parse(String(init?.body));
+    switch (path.split('/').pop()) {
+      case 'get-project':
+        assert.deepEqual(args, { id: projectId });
+        return Response.json({ teamId, id: projectId, name: 'Project' });
+      case 'get-project-files': return Response.json([file, { ...file, deletedAt: 'old' }]);
+      case 'create-file':
+        writes.push(args);
+        if (mode === 'denied') return new Response(null, { status: 403 });
+        if (mode === 'lost') throw Error('private transport details');
+        if (mode === 'offline') return new Response(null, { status: 503 });
+        return Response.json(mode === 'bad ack' ? { ...file, projectId: id(9) } : file);
+      case 'get-file':
+        assert.deepEqual(args, { id: file.id });
+        return Response.json(mode === 'bad readback' ? { ...file, teamId: id(7) } : file);
+      default: assert.fail(path);
+    }
+  }, base + '/design/');
+  const reader = f.reader;
+  const gateway = new Gateway(() => assert.fail('must not allocate a browser'), base + '/design/', 60000, f.diagnostics, 1, reader);
+  t.after(async () => { await gateway.shutdown(); await f.close(); });
+  const create = gateway.createFile!;
+  await assert.rejects(create({ ...input, name: ' ' }), code('INVALID_FILE'));
+  await assert.rejects(create({ ...input, teamId: id(9) }), code('PROJECT_MISMATCH'));
+  await assert.rejects(create(input, AbortSignal.abort()), code('CANCELLED'));
+  assert.equal(data(await create({ ...input, dryRun: true })).sameNameCount, 1);
+  assert.equal(writes.length, 0);
+  const result = data(await create(input));
+  assert.equal(result.url, url().replace('/#', '/design/#'));
+  assert.equal(result.pageId, pageId);
+  assert.match(result.snapshotId, /^[a-f0-9]{64}$/);
+  assert.deepEqual(writes, [{ projectId, name: 'Fixture' }]);
+  mode = 'denied';
+  await assert.rejects(create(input), code('EDIT_DENIED'));
+  for (mode of ['bad ack', 'bad readback', 'lost', 'offline']) {
+    await assert.rejects(create(input), { code: 'CREATE_UNCONFIRMED', outcomeUnknown: true });
+  }
+  assert.equal(writes.length, 6);
+  assert(!JSON.stringify(f.records).includes('Fixture'));
 });

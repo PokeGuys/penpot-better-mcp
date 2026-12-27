@@ -103,7 +103,7 @@ export async function isolatedTeam() {
         },
       };
     }
-    return { createFile, cleanup, config };
+    return { createFile, cleanup, config, teamId: project.teamId as string, projectId: project.id as string };
   } catch (error) {
     await cleanup();
     throw error;

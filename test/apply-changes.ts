@@ -42,6 +42,19 @@ try {
   await Promise.all(clients.map((c, i) => c.connect(new StreamableHTTPClientTransport(endpoint, {
     requestInit: { headers: { Authorization: 'Bearer ' + accounts[i].token } },
   }))));
+  const destination = { teamId: team.teamId, projectId: team.projectId, name: '第一份設計' };
+  assert((await call(8, 'create_file', destination)).isError);
+  const previewFile = () => call(0, 'create_file', { ...destination, dryRun: true }).then(data);
+  assert.equal((await previewFile()).sameNameCount, 0);
+  const blank = data(await call(0, 'create_file', destination));
+  const savedBlank = data(await call(8, 'read_document', { url: blank.url }));
+  assert.equal(savedBlank.file.id, blank.fileId);
+  assert.equal(savedBlank.file.name, destination.name);
+  assert.equal(savedBlank.pages[0].id, blank.pageId);
+  assert.equal((await previewFile()).sameNameCount, 1);
+  assert.equal(starts(), 0);
+  console.log('PASS create_file from an empty project, verified URL and role enforcement without Chromium');
+
   const file = await team.createFile();
   const url = file.target.url;
   const apply = (i: number, operations: unknown[], options = {}) => call(i, 'apply_changes', { url, operations, ...options });

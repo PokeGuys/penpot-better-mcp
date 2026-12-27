@@ -32,6 +32,7 @@ test('named credentials enforce read-only at dispatch, hot revoke and fail close
   const reader = {
     checkLogin: async () => {},
     list: async () => ({ content: [] }),
+    createFile: async () => ({ content: [] }),
     clear: () => {},
     read: async () => ({ content: [] }),
   };
@@ -75,6 +76,10 @@ test('named credentials enforce read-only at dispatch, hot revoke and fail close
   try {
     assert.deepEqual((await tools(r)).sort(), ['gateway_status', 'list_documents', 'read_document']);
     assert((await tools(w)).includes('execute_code'));
+    assert((await tools(w)).includes('create_file'));
+    const create = { name: 'create_file', arguments: { teamId: randomUUID(), projectId: randomUUID(), name: 'Design' } };
+    assert((await r.callTool(create)).isError);
+    assert(!(await w.callTool(create)).isError);
     assert(r.getInstructions()?.includes('Read-only'));
     const denied = await r.callTool({
       name: 'execute_code',

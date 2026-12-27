@@ -6,7 +6,7 @@ import type { GatewayApi } from './gateway.js';
 import { GatewayError, publicError } from './errors.js';
 import { gatewayInstructions } from './instructions.js';
 import { batchSchema } from './changes.js';
-import { listOptionsSchema, readOptionsSchema } from './backend-reader.js';
+import { createFileSchema, listOptionsSchema, readOptionsSchema } from './backend-reader.js';
 
 // Stateless HTTP creates a server per request. Share only the immutable schemas,
 // keeping credentials, handlers, cancellation and activity local to each server.
@@ -77,6 +77,11 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
   }, safe(async ({url}) => json({ connection: 'connected', access: principal.role, clientActivity:activity, ...await gateway.status?.(url) })));
   // Build only the allowed handlers. A client cannot bypass this by skipping tools/list.
   if (principal.role === 'read') return server;
+  if (gateway.createFile) server.registerTool('create_file', {
+    description: 'Create one blank Penpot file in an explicit team and project without a browser. Use list_documents to choose IDs. Preview with dryRun=true to check the destination and same-name count. Requires edit authorization. Returns a verified workspace URL, fileId, pageId and snapshotId. Never replay an unconfirmed creation.',
+    inputSchema: createFileSchema,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  }, safe((args, signal) => gateway.createFile!(args, signal)));
   if (gateway.apply) server.registerTool('apply_changes', {
     description: 'Apply 1–1000 edits to one saved page by workspace URL. Use a real shape UUID or reference an earlier creation by tempId (e.g. $box). Create a rectangle, text or local instance (mainId is a main board on this page) at x,y with optional parentId for a top-level board. create_board with direction enables Flex. Flex positions children in creation order. set_fill replaces all fills with one opaque #RRGGBB. set_text replaces the entire text with a single line. set_flex_gap edits a Flex board. Last value per field wins. Use dryRun to preflight, then pass expectedSnapshotId. Auto assumes only agents on this gateway edit the file. Use mode=browser for live collaboration. A batch runs on one route. Plugin failures may be partial. Never replay an uncertain write.',
     inputSchema: batchSchema,

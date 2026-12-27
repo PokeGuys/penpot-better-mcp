@@ -10,6 +10,12 @@
 
 唯讀連線也可用 `gateway_status({url})` 核對 client 權限與 Penpot 檔案權限。尚未開啟時，編輯器顯示未檢查屬正常現象。需要編輯時，先說明要做的修改，由管理者另行授權。Agent 不得自行升權或確認復原。
 
+## 從空專案開始
+
+用 `list_documents({})` 找團隊，再用 `list_documents({teamId})` 選專案。具編輯權限時，呼叫 `create_file({teamId, projectId, name, dryRun:true})` 預覽目的地與可見的同名檔案數。預覽成功仍需 Penpot 授權才能建立。確認後帶入相同參數並設 `dryRun:false`（預設）。檔名長度限 1 至 250 字元，必須明確指定專案。
+
+建檔會等待先前工作，若尚有待復原檔案，請先交由管理者處理。既有 handle 會保留。Penpot 分配 ID 後，Gateway 直接讀回確認，回傳 `fileId`、`pageId`、`snapshotId` 及 `url`，不必啟動 Chromium。可直接用該網址呼叫 `read_document` 或 `apply_changes`。若回應遺失或收到 `CREATE_UNCONFIRMED`，先用 `list_documents({teamId, projectId})` 查清單並核對 ID。檔名可重複，請勿自動重送。
+
 ## 批次修改
 
 已授權的 Agent 可直接呼叫 `apply_changes`，不必先開啟文件。用 `read_document` 確認圖層 ID、舊值、頁面和版本，再把範例的網址與 UUID 換成實際值。未指定 `pageId` 時取網址的頁面，兩者都沒有才用第一頁。兩者相衝突會拒絕執行。
