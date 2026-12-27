@@ -60,7 +60,7 @@ export class DocumentWorker {
     if (job?.id && this.queue.status(job.id).state !== 'absent')
       return Promise.reject(new GatewayError('ALREADY_QUEUED','Choose a unique queueId. This ID is already active for the file.'));
     const queuedAt = performance.now(), queuedAhead = this.queue.size;
-    const usesEditor = operation !== 'read_document';
+    const usesEditor = operation !== 'read_document' && operation !== 'export_saved_fill';
     if (usesEditor) { clearTimeout(this.idle); this.pending++; }
     const result = this.queue.enqueue(async () => {
       try {
@@ -73,7 +73,7 @@ export class DocumentWorker {
 
           // Keep the file FIFO through the HTTP request, but hold the browser slot only
           // for the save barrier. Browser batches reacquire it after choosing their route.
-          if (operation === 'read_document' || operation === 'apply_changes') {
+          if (!usesEditor || operation === 'apply_changes') {
             if (!blocked) await this.drainEditor();
             return this.protect(task);
           }
@@ -116,8 +116,8 @@ export class DocumentWorker {
     });
   }
   inspect(handle: string) { return this.serial('inspect_document', () => this.adapter.open(this.target(handle))); }
-  readSaved<T>(task: () => Promise<T>) {
-    return this.serial('read_document', task);
+  readSaved<T>(task: () => Promise<T>, operation: 'read_document' | 'export_saved_fill' = 'read_document') {
+    return this.serial(operation, task);
   }
   openPage(handle: string, pageId: string) {
     return this.serial('open_page', async () => {

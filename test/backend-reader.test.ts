@@ -298,7 +298,7 @@ function adapter():DesignAdapter{return{hasResources:false,open:async()=>ok,open
 
 test('saved reads launch no browser, share the write/save queue and allow other files through a full browser pool',async()=>{
   const started=gate(),release=gate(),adapters=new Map<string,DesignAdapter>(),seen:string[]=[];
-  const reader={read:async(t:typeof target)=>{seen.push('read:'+t.fileId);return ok;},clear:()=>{}};
+  const reader={readFill:async()=>{seen.push('fill');return ok;},read:async(t:typeof target)=>{seen.push('read:'+t.fileId);return ok;},clear:()=>{}};
   const g=new Gateway(file=>{const a=adapter();let resident=false;Object.defineProperty(a,'hasResources',{get:()=>resident});
     a.open=async()=>{resident=true;return ok;};a.close=async()=>{resident=false;};
     a.execute=async()=>{started.resolve();await release.promise;seen.push('write');return ok;};
@@ -308,10 +308,10 @@ test('saved reads launch no browser, share the write/save queue and allow other 
     await g.read(url());assert(!adapters.get(id(1))!.hasResources);
     const h=(await g.open(url())).documentHandle!;
     const write=g.execute(h,'write','deferred');await started.promise;
-    const read=g.read(url());
+    const read=g.read(url()), fill=g.exportSavedFill(url(),id(10));
     await g.read(url(3));assert(seen.includes('read:'+id(3)));assert(!seen.includes('write'));
-    release.resolve();await Promise.all([write,read]);
-    assert.deepEqual(seen.slice(-3),['write','flush:'+id(1),'read:'+id(1)]);
+    release.resolve();await Promise.all([write,read,fill]);
+    assert.deepEqual(seen.slice(-5),['write','flush:'+id(1),'read:'+id(1),'flush:'+id(1),'fill']);
     const reads=seen.length;adapters.get(id(1))!.flushPending=async()=>{throw new GatewayError('SAVE_UNCONFIRMED','uncertain',true);};
     await assert.rejects(g.read(url()),code('SAVE_UNCONFIRMED'));assert.equal(seen.length,reads);
     await assert.rejects(g.read(url().replace(base,'https://evil.example')),code('SITE_NOT_ALLOWED'));
@@ -410,4 +410,98 @@ test('write snapshots check team and edit access, submit once and require an una
       await assert.rejects(commit, code(reason));
     assert.equal(posts, 6);
   } finally { await f.close(); }
+});
+
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAEAAAAAkCAYAAAA5DDySAAAABHNCSVQICAgIfAhkiAAAAGVJREFUaIHt0EERwCAAwDDAGQ4wjqYhI481Cnqd9+xv/NjSAVoDdIDWAB2gNUAHaA3QAVoDdIDWAB2gNUAHaA3QAVoDdIDWAB2gNUAHaA3QAVoDdIDWAB2gNUAHaA3QAVoDdID2AKFiAqXzylbmAAAAAElFTkSuQmCC', 'base64');
+const media = { id: id(25), mtype: 'image/png', width: 64, height: 36 };
+const pngResponse = (body: BodyInit = png) => new Response(body, { headers: { 'content-type': 'image/png' } });
+function filled(fills: unknown[] = [{ fillImage: media }]) {
+  const file = { ...makeFile(), teamId: id(0) };
+  file.data.pagesIndex[pageId].objects[id(10)].fills = fills;
+  return file;
+}
+
+test('saved fill selects one scoped asset and checks the snapshot again before returning original bytes', async t => {
+  const site = base + '/design/';
+  const scoped = parseDocument(url().replace(base + '/', site), site);
+  const file = filled();
+  let calls = 0;
+  const f = await fixture(async (input, init) => {
+    const headers = new Headers(init?.headers);
+    assert.equal(init?.redirect, 'error');
+    if (++calls === 3) {
+      assert.equal(String(input), site + 'assets/by-file-media-id/' + media.id);
+      assert.equal(init?.method, 'GET');
+      assert.equal(headers.get('cookie'), 'auth-token=synthetic-session');
+      return pngResponse();
+    }
+    assert.equal(String(input), site + 'api/rpc/command/get-file');
+    assert.equal(headers.get('cookie'), 'rpc=synthetic-session; auth-token=synthetic-session');
+    if (calls === 1) return response(file);
+    assert.equal(headers.get('if-none-match'), '"v1"');
+    return new Response(null, { status: 304 });
+  });
+  t.after(f.close);
+  await f.session([{ ...cookie, path: '/design/' }, { ...cookie, path: '/design/api/', name: 'rpc' }]);
+  const reader = new BackendReader({ baseUrl: site, storageState: f.storageState, timeoutMs: 1000 }, f.diagnostics, f.reader['fetcher']);
+  const { snapshotId } = data(await reader.read(scoped));
+  const result = await reader.readFill(scoped, id(10).toUpperCase(), snapshotId);
+  assert.equal(calls, 4);
+  assert.equal(result._meta?.snapshotId, snapshotId);
+  assert.equal(result._meta?.pageId, pageId);
+  assert.deepEqual(result.content, [{ type: 'image', data: png.toString('base64'), mimeType: 'image/png' }]);
+});
+
+test('saved fill rejects stale, ambiguous or mismatched targets before downloading any asset', async t => {
+  let file = filled(), downloads = 0;
+  const f = await fixture(async (input) => {
+    if (!String(input).endsWith('/get-file')) downloads++;
+    return response(file);
+  });
+  t.after(f.close);
+  const read = (doc = target, shapeId = id(10), snapshot?: string) => f.reader.readFill(doc, shapeId, snapshot);
+  await assert.rejects(read(target, rootId), code('INVALID_EXPORT'));
+  await assert.rejects(read(target, 'https://outside.example/'), code('INVALID_EXPORT'));
+  await assert.rejects(read(target, id(10), '0'.repeat(64)), code('SNAPSHOT_CHANGED'));
+  await assert.rejects(read(parseDocument(url().replace(id(0), id(3)), base)), code('DOCUMENT_UNAVAILABLE'));
+  await assert.rejects(read({ ...target, pageId: id(3) }), code('INVALID_PAGE'));
+  await assert.rejects(read(target, media.id), code('OBJECT_NOT_FOUND'));
+  for (const fills of [[], [{ fillImage: media }, {}], [{ fillImage: { ...media, mtype: 'image/jpeg' } }],
+    [{ fillImage: { ...media, id: '../other' } }]]) {
+    file = filled(fills);
+    await assert.rejects(read(), code('BROWSER_REQUIRED'));
+  }
+  assert.equal(downloads, 0);
+});
+
+test('saved fill fails closed on corrupt, oversized, redirected or revoked responses and concurrent edits', async t => {
+  const corrupt = Buffer.from(png);
+  corrupt[55] ^= 1;
+  let file = filled(), downloaded = false, reply = () => pngResponse(), confirm = () => response(file);
+  const f = await fixture(async (input) => {
+    if (String(input).endsWith('/get-file')) return downloaded ? confirm() : response(file);
+    downloaded = true;
+    return reply();
+  });
+  t.after(f.close);
+  const fails = async (reason: string, asset = () => pngResponse()) => {
+    downloaded = false;
+    reply = asset;
+    await assert.rejects(f.reader.readFill(target, id(10)), code(reason));
+    assert(downloaded);
+  };
+  for (const bytes of [png.subarray(0, -1), corrupt, Buffer.from('bad'), Buffer.concat([png, png])])
+    await fails('INVALID_IMAGE', () => pngResponse(bytes));
+  await fails('INVALID_IMAGE', () => new Response(png));
+  await fails('READ_OUTPUT_TOO_LARGE', () => pngResponse(new Uint8Array(3 * 1024 * 1024)));
+  await fails('READ_OUTPUT_TOO_LARGE', () => new Response(null, { headers: { 'content-type': 'image/png', 'content-length': '4000000' } }));
+  await fails('IMAGE_UNAVAILABLE', () => Response.redirect('https://outside.example/'));
+  await fails('AUTH_REQUIRED', () => new Response(null, { status: 401 }));
+  file = filled([{ fillImage: { ...media, width: 63 } }]);
+  await fails('INVALID_IMAGE');
+  file = filled();
+  confirm = () => response({ ...file, revn: 2 });
+  await fails('SNAPSHOT_CHANGED');
+  confirm = () => new Response(null, { status: 403 });
+  await fails('DOCUMENT_UNAVAILABLE');
 });

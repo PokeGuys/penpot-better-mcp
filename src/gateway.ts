@@ -4,7 +4,7 @@ import { type ExecuteOptions } from './file-queue.js';
 import type { DesignAdapter, ExportOptions, SaveMode } from './adapter.js';
 import { DocumentWorker } from './document-worker.js';
 import { batchSchema, type BatchInput } from './changes.js';
-import { parseDocument, targetPage } from './document.js';
+import { documentPage, parseDocument } from './document.js';
 import { Diagnostics, type Operation } from './diagnostics.js';
 import { GatewayError } from './errors.js';
 import { WorkerPool } from './worker-pool.js';
@@ -12,6 +12,7 @@ import { encodeReadOutput, type ListOptions, type ReadOptions, type SavedDocumen
 
 export type GatewayApi = Pick<DocumentWorker, 'open' | 'openPage' | 'inspect' | 'execute' | 'flush' | 'export' | 'documentation' | 'closeDocument' | 'shutdown'> & {
   read?: (url: string, options?: ReadOptions) => ReturnType<SavedDocumentReader['read']>;
+  exportSavedFill?: (url: string, shapeId: string, pageId?: string, snapshotId?: string) => ReturnType<SavedDocumentReader['read']>;
   list?: SavedDocumentReader['list'];
   apply?: (input: BatchInput, signal?: AbortSignal) => ReturnType<DocumentWorker['applyBatch']>;
   queuedByUrl?: (url: string, queueId: string, cancel: boolean) => unknown;
@@ -45,10 +46,7 @@ export class Gateway implements GatewayApi {
         const result = batchSchema.safeParse(input);
         if (!result.success) throw new GatewayError('INVALID_BATCH', 'Check the operations and batch parameters.');
         const batch = result.data;
-        let target = parseDocument(batch.url, this.baseUrl);
-        if (batch.pageId && target.pageId && batch.pageId !== target.pageId)
-          throw new GatewayError('INVALID_PAGE', 'The supplied pageId conflicts with the URL.');
-        if (batch.pageId) target = targetPage(target, batch.pageId);
+        const target = documentPage(batch.url, this.baseUrl, batch.pageId);
         const fileId = target.fileId;
         return this.dispatch('apply_changes', () => this.workers.get(this.key(fileId)) ?? this.create(fileId),
           entry => entry.worker.applyBatch(target, batch, signal, () =>
@@ -219,6 +217,13 @@ export class Gateway implements GatewayApi {
     return cancel ? queue.cancel(queueId) : queue.status(queueId);
   }
   flush(handle: string) { return this.dispatch('flush_document', () => this.target(handle), e => e.worker.flush(handle)); }
+  async exportSavedFill(url: string, shapeId: string, pageId?: string, snapshotId?: string) {
+    const target = documentPage(url, this.baseUrl, pageId);
+    const read = this.reader?.readFill?.bind(this.reader);
+    if (!read) throw new GatewayError('READ_UNAVAILABLE', 'The saved image reader is not configured.');
+    return this.dispatch('export_saved_fill', () => this.workers.get(this.key(target.fileId)) ?? this.create(target.fileId),
+      entry => entry.worker.readSaved(() => read(target, shapeId, snapshotId), 'export_saved_fill'));
+  }
   export(handle: string, args: ExportOptions) { return this.dispatch('export_shape', () => this.target(handle), e => e.worker.export(handle, args)); }
   closeDocument(handle: string) {
     return this.dispatch('close_document', () => this.target(handle), async entry => {

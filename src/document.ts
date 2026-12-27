@@ -3,6 +3,14 @@ import { GatewayError } from './errors.js';
 export interface DocumentTarget { url: string; fileId: string; pageId?: string; }
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
+export function documentPage(input: string, baseUrl: string, pageId?: string): DocumentTarget {
+  const target = parseDocument(input, baseUrl);
+  if (!pageId) return target;
+  if (target.pageId && pageId.toLowerCase() !== target.pageId)
+    throw new GatewayError('INVALID_PAGE', 'The supplied pageId conflicts with the URL.');
+  return targetPage(target, pageId);
+}
+
 export function targetPage(target: DocumentTarget, pageId: string): DocumentTarget {
   if (!uuid.test(pageId)) throw new GatewayError('INVALID_PAGE', 'Expected a page UUID.');
   pageId = pageId.toLowerCase();

@@ -170,8 +170,10 @@ export function planBatch(batch: Batch, before: Snapshot, browserOnly: boolean, 
 export function pluginCode(plan: Plan) {
   return `const patches=${JSON.stringify(plan.patches)};
 const shapes=new Map(), components=new Map(), requiredMains=new Map(), ids={};
+const page=penpot.currentPage;
 function existing(id){
-  if(!shapes.has(id)) shapes.set(id,penpotUtils.findShapeById(id));
+  if(!shapes.has(id)) shapes.set(id,typeof page?.getShapeById==='function'
+    ? page.getShapeById(id) : penpotUtils.findShapeById(id));
   return shapes.get(id);
 }
 for(const p of patches){

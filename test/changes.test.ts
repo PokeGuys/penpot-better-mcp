@@ -4,7 +4,7 @@ import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createMcpServer } from '../src/server.js';
-import { batchSchema, directChanges, planBatch, rootId, verifyBatch, type Snapshot } from '../src/changes.js';
+import { batchSchema, directChanges, planBatch, pluginCode, rootId, verifyBatch, type Snapshot } from '../src/changes.js';
 import { loadConfig } from '../src/config.js';
 import { clientContext } from '../src/access.js';
 import { Gateway } from '../src/gateway.js';
@@ -96,7 +96,7 @@ function gateway(changes: ChangeStore, adapter: Partial<DesignAdapter> = {}, jou
     hasResources: false, open: unexpected, openPage: unexpected, execute: unexpected, flush: unexpected,
     documentation: unexpected, exportShape: unexpected, flushPending: async () => {}, release() {}, close: async () => {},
     ...adapter,
-  }), site, 60000, undefined, 1, { changes, clear() {}, read: async () => ({
+  }), site, 60000, undefined, 1, { changes, clear() {}, readFill: unexpected, read: async () => ({
     content: [{ type: 'text', text: JSON.stringify({ snapshotId: before.snapshotId }) }],
   }) }, journal);
 }
@@ -172,6 +172,7 @@ test('uncertain backend, missing verification or partial plugin results pause la
     await g.shutdown();
     const restarted = make();
     await assert.rejects(restarted.apply!(input), { code: 'RECOVERY_REQUIRED' });
+    await assert.rejects(restarted.exportSavedFill(link, id), { code: 'RECOVERY_REQUIRED' });
     assert.equal((await restarted.pendingReviews()).count, 1);
     assert((await restarted.read(link))._meta?.recovery);
     assert.equal(scripts, failure === 'plugin' ? 1 : 0);
@@ -295,4 +296,22 @@ test('direct property updates require a verified root or one ordinary board and 
   fallback(id, { frameId: rootId });
   for (const edit of [{ type: 'set_text', id: text, text: 'Other' }, { type: 'set_flex_gap', id: board, columnGap: 1 }])
     assert.equal(planBatch(parse([...properties.operations, edit]), propertyPage(), false, false).route, 'browser');
+});
+
+test('plugin preflight uses one lookup per target, supports older pages and stops before writing if missing', () => {
+  const run = new Function('penpot', 'penpotUtils', pluginCode(plan([rename, { ...rename, id: text }])));
+  for (const native of [true, false]) {
+    const shapes = new Map<string, {id: string; name: string}>([[id, { id, name: 'old' }], [text, { id: text, name: 'old' }]]);
+    const calls: string[] = [];
+    const lookup = (key: string) => { calls.push(key); return shapes.get(key); };
+    const plugin = { currentPage: native ? { getShapeById: lookup } : {} };
+    const utils = { findShapeById: native ? () => assert.fail('unexpected scan') : lookup };
+    assert.deepEqual(run(plugin, utils), { ids: {} });
+    assert.deepEqual(calls, [id, text]);
+    assert.equal(shapes.get(text)?.name, rename.name);
+    shapes.delete(text);
+    shapes.get(id)!.name = 'unchanged';
+    assert.deepEqual(run(plugin, utils), { conflict: true });
+    assert.equal(shapes.get(id)?.name, 'unchanged');
+  }
 });

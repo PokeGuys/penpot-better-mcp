@@ -29,7 +29,11 @@ const queuedEdit = z.object({
   queueId: batchSchema.shape.queueId.unwrap(),
   cancel: z.boolean().default(false),
 });
-const exportShape = handle.extend({
+const exportShape = z.strictObject({
+  documentHandle: handle.shape.documentHandle.optional(),
+  url: url.optional(),
+  pageId: batchSchema.shape.pageId,
+  snapshotId: readOptionsSchema.shape.snapshotId,
   shapeId: z.union([z.string().uuid(), z.enum(['page', 'selection'])]),
   format: z.enum(['png', 'svg']).default('png'),
   mode: z.enum(['shape', 'fill']).default('shape'),
@@ -58,7 +62,7 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, safe(args => gateway.list!(args)));
   if (gateway.read) server.registerTool('read_document', {
-    description: 'Read saved Penpot data directly over HTTP without opening a browser or document handle. Use summary for file/pages/counts, or shapes for paginated raw backend fields (camelCase; frame means Plugin board). pageId defaults to the URL page or first page. For smaller unversioned reads use stats (whole-file counts), tokens (DTCG or null), page (one page), subtree (requires page and objectId). Use only summary/shapes for version checks. For shapes select fields such as content, fills, strokes or layout; id is always included. Reuse snapshotId while paging to detect edits. Waits for earlier writes in this gateway; other editors\' unsaved changes are unavailable. Every call revalidates access with Penpot. SVG/PNG, layout computation and Plugin JavaScript still need browser tools.',
+    description: 'Read saved Penpot data directly over HTTP without opening a browser or document handle. Use summary for file/pages/counts, or shapes for paginated raw backend fields (camelCase; frame means Plugin board). pageId defaults to the URL page or first page. For smaller unversioned reads use stats (whole-file counts), tokens (DTCG or null), page (one page), subtree (requires page and objectId). Use only summary/shapes for version checks. For shapes select fields such as content, fills, strokes or layout; id is always included. Reuse snapshotId while paging to detect edits. Waits for earlier writes in this gateway; other editors\' unsaved changes are unavailable. Every call revalidates access with Penpot. Rendered SVG/PNG, layout computation and Plugin JavaScript still need browser tools.',
     inputSchema: readDocument,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, safe(async ({url, ...options}) => {
@@ -105,8 +109,16 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
     throw new GatewayError('INVALID_TARGET', 'Supply a URL or a documentHandle, but not both.');
   }));
   server.registerTool('flush_document', { description: 'Wait for prior deferred edits to finish saving before reporting a batch complete. Page switching, worker eviction and normal close also flush automatically.', inputSchema: handle }, safe(args => gateway.flush(args.documentHandle)));
-  server.registerTool('export_shape', { description: 'Export a shape, selection or page through the official MCP tool. mode=fill returns the original image fill (PNG only); shape is the default. SVG is returned as text.', inputSchema: exportShape, annotations: { readOnlyHint: true } }, safe(args => {
-    if(args.mode==='fill' && args.format!=='png')throw new GatewayError('INVALID_EXPORT','Image fill export supports PNG only.');
+  server.registerTool('export_shape', { description: 'For a single saved PNG fill, pass url, shapeId and mode=fill without opening an editor. Optional pageId and snapshotId guard the saved target. For live exports pass documentHandle instead of url, pageId or snapshotId. The official plugin renders shape, selection or page (PNG or SVG text) or retrieves the original fill (PNG only).', inputSchema: exportShape, annotations: { readOnlyHint: true } }, safe(args => {
+    if (args.mode === 'fill' && args.format !== 'png') throw new GatewayError('INVALID_EXPORT', 'Image fill export supports PNG only.');
+    if (args.url !== undefined) {
+      if (args.documentHandle || args.mode !== 'fill' || args.shapeId === 'selection' || args.shapeId === 'page')
+        throw new GatewayError('INVALID_EXPORT', 'Use a URL only with mode=fill and a shape UUID. Omit documentHandle.');
+      if (!gateway.exportSavedFill) throw new GatewayError('READ_UNAVAILABLE', 'Saved image fills are unavailable.');
+      return gateway.exportSavedFill(args.url, args.shapeId, args.pageId, args.snapshotId);
+    }
+    if (!args.documentHandle || args.pageId || args.snapshotId)
+      throw new GatewayError('INVALID_EXPORT', 'For live export, pass a documentHandle without pageId or snapshotId.');
     return gateway.export(args.documentHandle, { shapeId: args.shapeId, format: args.format, mode: args.mode });
   }));
   server.registerTool('close_document', { description: 'Confirm active pending saves and release this handle. Closes this client’s editor when its last handle for the file is released. Returns browserReleased, remainingFileHandles and global remainingHandles. Idle reclamation also closes the browser after saving.', inputSchema: handle }, safe(async args => json(await gateway.closeDocument(args.documentHandle))));

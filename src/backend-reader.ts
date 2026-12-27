@@ -8,6 +8,7 @@ import type { DocumentTarget } from './document.js';
 import { Diagnostics } from './diagnostics.js';
 import { rootId, unconfirmed, type ChangeStore, type Change, type Snapshot } from './changes.js';
 import { GatewayError } from './errors.js';
+import { checkPng, invalidImage } from './png.js';
 
 export const readOptionsSchema = z.object({
   view: z.enum(['summary', 'shapes', 'stats', 'tokens', 'page', 'subtree']).default('summary'),
@@ -33,6 +34,7 @@ export type ListOptions = z.input<typeof listOptionsSchema>;
 export interface SavedDocumentReader {
   readonly changes?: ChangeStore;
   read(target: DocumentTarget, options?: ReadOptions): Promise<CallToolResult>;
+  readFill?(target: DocumentTarget, shapeId: string, snapshotId?: string): Promise<CallToolResult>;
   list?(options?: ListOptions): Promise<CallToolResult>;
   checkLogin?(): Promise<void>;
   invalidate?(fileId:string):void;
@@ -55,6 +57,19 @@ const maxResponseBytes = 32 * 1024 * 1024;
 const maxIndexedBytes = 16 * 1024 * 1024;
 const maxSummaryBytes = 64 * 1024;
 const maxOutputBytes = 4 * 1024 * 1024;
+// Base64 adds one byte per three input bytes. Reserve room for the result metadata.
+const maxImageBytes = (maxOutputBytes - 1024) * 3 / 4;
+const pngFill = z.object({
+  id: identifier, mtype: z.literal('image/png'),
+  width: z.number().int().positive(), height: z.number().int().positive(),
+});
+function changedFill() {
+  return new GatewayError('SNAPSHOT_CHANGED', 'The saved file changed. Check the shape and its fill again.');
+}
+function checkTeam(target: DocumentTarget, teamId?: string) {
+  const team = new URLSearchParams(new URL(target.url).hash.split('?')[1]).get('team-id');
+  if (!team || teamId !== team) throw new GatewayError('DOCUMENT_UNAVAILABLE', 'Check the workspace team and file link.');
+}
 
 function object(value: unknown): value is ObjectData { return !!value && typeof value === 'object' && !Array.isArray(value); }
 function incompatible(): never { throw new GatewayError('BACKEND_INCOMPATIBLE', 'Unexpected Penpot JSON response. Check the deployed Penpot version or use browser tools.'); }
@@ -84,7 +99,7 @@ interface IndexedPage { objects: PageData['objects']; sortedIds?: string[] }
 
 // Retain only the fields needed for reads. Write snapshots always get a fresh parse.
 function indexFile(raw: Buffer, fileId: string) {
-  const { id, name, revn, vern, permissions, data } = parseFile(raw, fileId);
+  const { id, name, revn, vern, permissions, data, teamId } = parseFile(raw, fileId);
   const byPage = new Map<string, IndexedPage>();
   const pages = data.pages.map(id => {
     const { name, objects } = data.pagesIndex[id];
@@ -92,7 +107,7 @@ function indexFile(raw: Buffer, fileId: string) {
     return { id, name, shapeCount: Object.keys(objects).length - Number(Object.hasOwn(objects, rootId)) };
   });
   const canEdit = typeof permissions?.canEdit === 'boolean' ? permissions.canEdit : undefined;
-  return { file: { id, name, revision: revn, version: vern }, pages, byPage, canEdit };
+  return { file: { id, name, revision: revn, version: vern }, pages, byPage, canEdit, teamId };
 }
 
 function readIndex(entry: BackendResponse, fileId: string, summaryOnly: boolean) {
@@ -101,8 +116,8 @@ function readIndex(entry: BackendResponse, fileId: string, summaryOnly: boolean)
   return entry.index = indexFile(entry.raw, fileId);
 }
 
-function smallSummary({ file, pages, canEdit }: ReturnType<typeof indexFile>) {
-  const summary = { file, pages, canEdit };
+function smallSummary({ file, pages, canEdit, teamId }: ReturnType<typeof indexFile>) {
+  const summary = { file, pages, canEdit, teamId };
   return Buffer.byteLength(JSON.stringify(summary)) <= maxSummaryBytes ? summary : undefined;
 }
 
@@ -206,10 +221,13 @@ export class BackendReader implements SavedDocumentReader {
     if (!matches.length) throw new GatewayError('AUTH_REQUIRED', 'No valid login cookies for the configured Penpot site. Renew the local session.');
     return matches.sort((a,b) => b.path.length - a.path.length).map(c => `${c.name}=${c.value}`).join('; ');
   }
-  private async download(response: Response): Promise<Buffer> {
-    if (Number(response.headers.get('content-length')) > maxResponseBytes) {
+  private async download(response: Response, limit = maxResponseBytes): Promise<Buffer> {
+    const tooLarge = () => limit === maxImageBytes
+      ? new GatewayError('READ_OUTPUT_TOO_LARGE', 'The original image exceeds the 4 MiB encoded output limit. Use the editor.')
+      : new GatewayError('READ_TOO_LARGE', 'The backend response exceeds the 32 MiB read limit. Use browser tools or reduce the source size.');
+    if (Number(response.headers.get('content-length')) > limit) {
       await response.body?.cancel();
-      throw new GatewayError('READ_TOO_LARGE', 'The backend response exceeds the 32 MiB read limit. Use browser tools or reduce the source size.');
+      throw tooLarge();
     }
     const chunks: Uint8Array[] = []; let bytes = 0;
     const reader = response.body?.getReader();
@@ -218,7 +236,7 @@ export class BackendReader implements SavedDocumentReader {
         const {done, value} = await reader.read();
         if (done) break;
         bytes += value.length;
-        if (bytes > maxResponseBytes) throw new GatewayError('READ_TOO_LARGE', 'The backend response exceeds the 32 MiB read limit. Use browser tools or reduce the source size.');
+        if (bytes > limit) throw tooLarge();
         chunks.push(value);
       }
     } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
@@ -288,8 +306,7 @@ export class BackendReader implements SavedDocumentReader {
     // Get current permissions and data, even if this account previously had an ETag.
     return this.request('get-file', { id: target.fileId }, ({ raw, snapshotId }) => {
       const file = parseFile(raw, target.fileId);
-      const team = new URLSearchParams(new URL(target.url).hash.split('?')[1]).get('team-id');
-      if (!team || file.teamId !== team) throw new GatewayError('DOCUMENT_UNAVAILABLE', 'Check the workspace team and file link.');
+      checkTeam(target, file.teamId);
       if (file.permissions?.canEdit !== true) throw new GatewayError('EDIT_DENIED', 'Penpot did not grant edit access to this file.');
       const pageId = target.pageId ?? file.data.pages[0];
       if (!identifier.safeParse(pageId).success || !file.data.pages.includes(pageId))
@@ -339,6 +356,65 @@ export class BackendReader implements SavedDocumentReader {
       const user = parseJson(raw);
       if (!object(user) || !identifier.safeParse(user.id).success || !user.email || user.id === rootId)
         throw new GatewayError('AUTH_REQUIRED', 'Run ./setup login to renew the Penpot session.');
+    }));
+  }
+
+  async readFill(target: DocumentTarget, shapeId: string, snapshotId?: string): Promise<CallToolResult> {
+    const id = identifier.safeParse(shapeId);
+    if (!id.success || id.data === rootId) throw new GatewayError('INVALID_EXPORT', 'Choose a saved shape UUID.');
+    return this.bounded(() => this.diagnostics.span('backendMs', async () => {
+      const { fileId } = target;
+      const params = { id: fileId };
+      const saved = await this.request('get-file', params, entry => {
+        if (snapshotId !== undefined && snapshotId !== entry.snapshotId) throw changedFill();
+        const index = readIndex(entry, fileId, false);
+        checkTeam(target, index.teamId);
+        const pageId = target.pageId ?? index.pages[0]?.id;
+        const page = index.byPage?.get(pageId);
+        if (!page) throw new GatewayError('INVALID_PAGE', 'The target page is not in this file.');
+        const shape = page.objects[id.data];
+        if (!object(shape) || shape.id !== id.data)
+          throw new GatewayError('OBJECT_NOT_FOUND', 'This object is not present on the requested page.');
+        const fills = shape.fills;
+        const media = pngFill.safeParse(Array.isArray(fills) && fills.length === 1 && fills[0]?.fillImage);
+        if (!media.success || media.data.id === rootId)
+          throw new GatewayError('BROWSER_REQUIRED', 'A saved export needs one PNG fill. For other fills use a live editor handle.');
+        return { media: media.data, pageId, snapshotId: entry.snapshotId };
+      });
+
+      // Only the authenticated document can choose the asset. The by-file-media-id
+      // endpoint checks access to its owning file as well. Never follow a redirect.
+      const { media } = saved;
+      const url = siteUrl(this.config.baseUrl, 'assets/by-file-media-id/' + media.id);
+      try {
+        const cookie = await this.cookieHeader(url);
+        this.diagnostics.count('backendCalls');
+        const response = await this.fetcher(url, {
+          method: 'GET', redirect: 'error', signal: AbortSignal.timeout(this.config.timeoutMs),
+          headers: { Accept: 'image/png', Cookie: cookie },
+        });
+        if (response.status !== 200 || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'image/png') {
+          await response.body?.cancel();
+          if (response.status === 401) throw new GatewayError('AUTH_REQUIRED', 'Renew the Penpot login.');
+          if (response.status !== 200) throw new GatewayError('IMAGE_UNAVAILABLE', 'The saved fill could not be retrieved from this site. Try a live handle.');
+          throw invalidImage();
+        }
+        const bytes = await this.download(response, maxImageBytes);
+        this.diagnostics.bytes(bytes.length);
+        checkPng(bytes, media.width, media.height);
+        // Do not hand out a previous fill after an intervening save or permission change.
+        await this.request('get-file', params, entry => {
+          if (entry.snapshotId !== saved.snapshotId) throw changedFill();
+        });
+        return {
+          content: [{ type: 'image' as const, data: bytes.toString('base64'), mimeType: 'image/png' }],
+          _meta: { source: 'backend', consistency: 'saved', fileId, pageId: saved.pageId, shapeId: id.data, snapshotId: saved.snapshotId },
+        };
+      } catch (error) {
+        this.invalidate(fileId);
+        if (error instanceof GatewayError) throw error;
+        throw new GatewayError('IMAGE_UNAVAILABLE', 'Cannot retrieve the original PNG from the configured site.');
+      }
     }));
   }
   async list(input: ListOptions = {}): Promise<CallToolResult> {

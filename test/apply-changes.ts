@@ -123,10 +123,36 @@ try {
     return {board:row.id,text:label.id,source:component.mainInstance().id,other:other.mainInstance().id,
       main:component.mainInstance().children[0].id,copy:copy.children[0].id};
   `);
+  // Use an official render as a disposable PNG. Compare the live plugin's original
+  // fill with the saved URL path, independently of rendered shape dimensions.
+  const render = await call(0, 'export_shape', { documentHandle, shapeId: forced.shapeIds[0] });
+  const image = render.content.find(item => item.type === 'image');
+  assert(image);
+  const bytes = Buffer.from(image.data, 'base64');
+  const shapeId = await execute(`
+    const media=await penpot.uploadMediaData('fixture',new Uint8Array([${bytes.join(',')}]),'image/png');
+    const s=penpot.createRectangle();s.x=800;s.y=450;s.resize(128,128);
+    s.fills=[{fillImage:media,fillOpacity:1}];return s.id;
+  `);
+  const live = await call(0, 'export_shape', { documentHandle, shapeId, mode: 'fill' });
+  assert.equal(live.content.find(item => item.type === 'image')?.data, image.data);
   const simple = [{ type: 'rename', id: forced.shapeIds[0], name: 'Live' }];
   assert.equal(data(await call(1, 'apply_changes', { url: link, operations: simple, dryRun: true })).reason, 'active_editor');
   assert.equal(body(await batch(simple, { mode: 'browserless' })).code, 'BROWSER_REQUIRED');
   data(await call(0, 'close_document', { documentHandle }));
+  const beforeFill = starts();
+  const { snapshotId, pages } = data(await call(0, 'read_document', { url: link }));
+  const fill = { url: link, shapeId, pageId: pages[0].id, snapshotId, mode: 'fill' };
+  const original = await call(1, 'export_shape', fill);
+  assert.equal(original._meta?.snapshotId, snapshotId);
+  assert.deepEqual(original.content, live.content.filter(item => item.type === 'image'));
+  assert((await call(8, 'export_shape', fill)).isError);
+  for (const invalid of [{ documentHandle }, { mode: 'shape' }, { shapeId: 'page' }, { format: 'svg' }, { mediaId: randomUUID() }])
+    assert((await call(0, 'export_shape', { ...fill, ...invalid })).isError);
+  assert.equal(body(await call(0, 'export_shape', { ...fill, url: link + '&page-id=' + randomUUID() })).code, 'INVALID_PAGE');
+  assert.equal(starts(), beforeFill);
+  console.log('PASS URL fill matches original PNG bytes, with no editor and no read-role export');
+
   const mixed = [
     ...simple, { type: 'set_text', id: parts.text, text: 'Updated Typography', fontSize: 26 },
     { type: 'set_flex_gap', id: parts.board, columnGap: 26 },
@@ -137,6 +163,7 @@ try {
   const initialWidth = (await design.read()).objects[parts.text].width;
   const applied = data(await batch(mixed, { expectedSnapshotId: check.snapshotId }));
   assert.equal(applied.route, 'browser');
+  assert.equal(body(await call(0, 'export_shape', fill)).code, 'SNAPSHOT_CHANGED');
   const { objects } = await design.read();
   const children = objects[parts.board].shapes!.map(key => objects[key]).sort((a,b) => a.x - b.x);
   assert.equal(Math.round(children[1].x - children[0].x - children[0].width), 26);
