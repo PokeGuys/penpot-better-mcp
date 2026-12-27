@@ -2,7 +2,7 @@
 
 **English** · [繁體中文](performance.zh-TW.md) · [README](../README.md)
 
-The README compares two routes through the same gateway on a local Docker installation of Penpot and official MCP 2.20.0. The browser route uses the official Plugin API in managed Chromium. The direct route reads saved data or submits supported changes to Penpot. Both start signed in with services running. Timings exclude AI inference. Speedup divides browser time by direct time before rounding for display.
+The README chart and table compare two routes through Better MCP `b0a66c3` on a local Docker installation of Penpot and official MCP 2.20.0. The browser route uses the official Plugin API in managed Chromium. The direct route reads saved data or submits supported changes to Penpot. Both start signed in with services running. Timings exclude AI inference. We divide plugin time by direct time before rounding for display.
 
 ## Saved reads and live editor scans
 
@@ -10,18 +10,26 @@ On an isolated Penpot 2.20.0 instance, `npm run test:reads` compared 3,000 recta
 
 |  | Cold · ms | p50 · ms | p95 / max · ms |
 |---|---:|---:|---:|
-| `read_document` | 301.67 | 129.21 | 368.36 |
-| Plugin | 9,537.24 | 6,043.78 | 7,736.78 |
+| `read_document` | 258.04 | 27.52 | 42.34 |
+| Plugin | 9,396.04 | 3,599.28 | 3,778.91 |
 
-Looking up just one rectangle on the same page took **36.22 ms** via `read_document` and **1,726.47 ms** via the Plugin at p50. The slowest of 12 warm lookups took 92.78 and 2,287.86 ms respectively. Both paths returned the same six fields. The [read benchmark](../test/browserless.ts) includes all calls for a scan and checks the results. The explicit save flush between read trials falls outside the timer.
+Looking up one rectangle on the same page took **4.59 ms** via `read_document` and **1,166.61 ms** via the Plugin at p50. The slowest of 12 warm lookups took 6.70 and 1,264.59 ms respectively. Both paths returned the same six fields. The [read benchmark](../test/browserless.ts) times all calls for a scan, including the result check. The explicit save flush between read trials falls outside the timer.
 
-A deferred change followed by a saved read took 1,505.14 ms in one trial. The 2.20 Plugin includes a native save wait. Node RSS after the cold saved scan was 252.9 MiB, including test and serialization work. Chromium used no processes on that path. Browser processes after the cold Plugin scan summed to 2,042 MiB RSS. Summed RSS can count shared pages more than once. Results describe this workload and host load only.
+A deferred change followed by a saved read took 1,435.75 ms in one trial. The 2.20 Plugin includes a native save wait. Node RSS after the cold saved scan was 263.3 MiB, including test and serialization work. Chromium used no processes on that path. Browser processes after the cold Plugin scan summed to 1,952 MiB RSS. Summed RSS can count shared pages more than once. Results describe this workload and host load only.
 
 ## Repeated reads across gateway versions
 
-The README and the read comparisons with the Plugin and subtrees used a gateway that reparsed JSON after every 304. A separate test compared `9521ca1` and `160be39` over HTTP MCP on Penpot 2.20.0. Both read the same 3,000 rectangles in batches of 1,000, alternating which version went first. Each scan checked the same six fields outside the timer. Across 80 warm scans per version, p50 / p95 / max fell from **49.03 / 56.35 / 66.31 ms** to **12.49 / 16.11 / 17.99 ms**. Both versions revalidated each batch with Penpot.
+This comparison measures **direct reads on two versions of Better MCP**. Two local HTTP MCP gateways read the same saved file on Penpot 2.20.0, alternating which went first. Both revalidated each batch with Penpot. Scans used batches of 1,000. We checked the results after timing each pair. The files and timing boundaries differ from the plugin comparison above.
 
-The [read index](browserless-reads.md) trades heap space for less decoding and sorting. In three runs with synthetic files totaling 14.8 MiB, median retained Node heap after garbage collection grew by 24.92 MiB. A 24,000-rectangle file exceeded the index budget. Over 90 alternating trials, summary p50 fell from 100.03 to 4.42 ms, while a single shape took about 99 ms on both versions.
+| Warm read | Trials per version | `9521ca1` p50 / p95 / max (ms) | `b0a66c3` p50 / p95 / max (ms) | Speedup |
+|---|---:|---:|---:|---:|
+| Scan 3,000 rectangles | 80 | 51.08 / 55.53 / 60.46 | 13.16 / 17.39 / 22.71 | 3.88× |
+| 8 simultaneous lookups among 3,000 | 80 | 100.73 / 110.06 / 125.09 | 17.87 / 22.22 / 25.27 | 5.64× |
+| Look up one of 12,000 | 80 | 46.15 / 56.85 / 78.73 | 4.38 / 5.14 / 5.62 | 10.54× |
+| Look up one of 24,000 | 90 | 102.56 / 136.54 / 149.87 | 102.19 / 139.70 / 149.88 | 1.00× |
+| Summarize a file of 24,000 | 90 | 102.37 / 134.80 / 157.46 | 4.55 / 5.35 / 5.67 | 22.50× |
+
+After a 304, the [read index](browserless-reads.md) avoids repeated decoding and sorting when the file fits. The 24,000-rectangle file exceeded the shared 16 MiB input budget, so only its summary benefited. In three runs with synthetic files totaling 14.8 MiB, the index in `160be39` increased median retained Node heap after garbage collection by 24.92 MiB over `9521ca1`. The index code was unchanged in `b0a66c3`.
 
 ## Batch edits over HTTP MCP
 
@@ -29,12 +37,12 @@ The [write benchmark](../test/write/mcp.ts) compares `apply_changes` in its defa
 
 | Workload | Trials per route | Plugin p50 / max (ms) | Direct p50 / max (ms) | Speedup |
 |---|---:|---:|---:|---:|
-| Create 100, cold | 3 | 8,261.16 / 8,307.34 | 123.48 / 237.84 | 66.90× |
-| Create 1,000, cold | 3 | 18,676.34 / 18,833.00 | 330.31 / 356.87 | 56.54× |
-| Rename and recolor all 100 | 12 | 442.28 / 628.23 | 89.87 / 110.69 | 4.92× |
-| Recolor all 1,000 | 12 | 2,239.14 / 2,949.77 | 236.06 / 328.96 | 9.49× |
-| Rename one of 1,000 | 12 | 490.78 / 545.37 | 177.69 / 227.62 | 2.76× |
-| Eight clients, eight renames in a file of 100 | 12 | 783.85 / 1,148.16 | 310.43 / 592.19 | 2.53× |
+| Create 100, cold | 3 | 5,129.64 / 5,503.06 | 51.39 / 66.79 | 99.82× |
+| Create 1,000, cold | 3 | 17,515.09 / 17,629.55 | 298.72 / 308.95 | 58.63× |
+| Rename and recolor all 100 | 12 | 309.79 / 364.99 | 43.72 / 51.09 | 7.09× |
+| Recolor all 1,000 | 12 | 2,155.13 / 2,467.90 | 227.23 / 268.74 | 9.48× |
+| Rename one of 1,000 | 12 | 419.42 / 448.45 | 149.37 / 156.60 | 2.81× |
+| Eight clients, eight renames in a file of 100 | 12 | 641.84 / 676.18 | 232.96 / 245.18 | 2.76× |
 
 - Cold trials use fresh files. The plugin opens a new Chromium editor and creates the entire batch in one script. Warm trials reuse the last file pair and keep the editor open. The benchmark alternates which route goes first.
 - Each batch uses one call per route. Changing both name and fill on 100 rectangles uses 200 operations. Changing 1,000 fills reaches the 1,000-operation limit. Even one rename requires the direct tool to load and verify the file, which reduces the gain on sparse edits.
@@ -48,11 +56,11 @@ A separate comparison used the same target object and verified its fields. Full 
 
 | Query | Cold ms | Cold bytes | Warm p50 / p95 ms | Warm bytes |
 |---|---:|---:|---:|---:|
-| `get-file` + projection | 237.15 | 3,382,870 | 19.36 / 25.80 | 0 |
-| `get-page` subtree | 52.32 | 975 | 51.48 / 55.36 | 975 |
-| `get-page` second page | 20.45 | 83,166 | 18.96 / 23.92 | 83,166 |
+| `get-file` + projection | 225.92 | 3,382,869 | 4.76 / 6.34 | 0 |
+| `get-page` subtree | 59.45 | 975 | 50.74 / 56.04 | 975 |
+| `get-page` second page | 19.22 | 83,166 | 19.33 / 23.24 | 83,166 |
 
-Statistics required 307 bytes. The empty design token response had no body. Subtrees saved substantial cold transfer. Repeated lookups were faster with a revalidated full file in this run. Use [snapshot reads](browserless-reads.md) for pagination and changes that depend on a version. Network latency, server load and file structure can change the comparison.
+Statistics required 306 bytes. The empty design token response had no body. Subtrees saved substantial cold transfer. A revalidated `get-file` lookup still contacts Penpot, but a 304 has no response body and allows the gateway to reuse the index. Use [snapshot reads](browserless-reads.md) for pagination and changes that depend on a version. Network latency, server load and file structure can change the comparison.
 
 ## Browser isolation
 

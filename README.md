@@ -8,25 +8,27 @@ Give your AI client a Penpot editor link to inspect pages, edit designs in batch
 
 ## How much time does it save?
 
-With the editor already open, direct reads saved **5.9 seconds per scan** of 3,000 rectangles' names, positions and sizes. Direct writes cut the time to recolor and save 1,000 rectangles from **2.24 seconds to 236 ms**.
+With the file already open, the official plugin took **3.60 s** to rescan the names, positions and sizes of 3,000 rectangles. Better MCP read the same data directly in **27.52 ms**. Recoloring and saving 1,000 rectangles went from **2.16 s to 227.23 ms**.
 
-![Speedup over the official browser plugin for four tasks, from 56.5× for cold creation to 2.5× for eight clients editing one file. Full timings follow.](docs/assets/speedup.svg)
+![Speedup over the official plugin for five tasks. Direct reads were 130.8× as fast for a rescan of 3,000 rectangles and 254.2× as fast for one lookup. Recoloring 1,000 rectangles had a 9.5× speedup. Full timings follow.](docs/assets/speedup.svg)
 
 | Task | Official plugin in Chromium | Direct via Better MCP | Speedup |
 |---|---:|---:|---:|
-| First scan of 3,000 rectangles | 9.54 s | 302 ms | **31.6×** |
-| Rescan all 3,000 on the same page | 6.04 s | 129 ms | **46.8×** |
-| Look up one rectangle on that page | 1.73 s | 36 ms | **47.7×** |
-| Create 100 rectangles from a cold start | 8.26 s | 123 ms | **66.9×** |
-| Create 1,000 rectangles from a cold start | 18.68 s | 330 ms | **56.5×** |
-| Rename and recolor 100 rectangles | 442 ms | 90 ms | **4.9×** |
-| Recolor 1,000 rectangles | 2.24 s | 236 ms | **9.5×** |
-| Rename one rectangle out of 1,000 | 491 ms | 178 ms | **2.8×** |
-| Eight clients each rename a layer in one file (total) | 784 ms | 310 ms | **2.5×** |
+| First scan of 3,000 rectangles | 9.40 s | 258.04 ms | **36.4×** |
+| Rescan the same 3,000 rectangles | 3.60 s | 27.52 ms | **130.8×** |
+| Look up one rectangle on that page (warm) | 1.17 s | 4.59 ms | **254.2×** |
+| Create 100 rectangles from a cold start | 5.13 s | 51.39 ms | **99.8×** |
+| Create 1,000 rectangles from a cold start | 17.52 s | 298.72 ms | **58.6×** |
+| Rename and recolor 100 rectangles | 309.79 ms | 43.72 ms | **7.1×** |
+| Recolor 1,000 rectangles | 2.16 s | 227.23 ms | **9.5×** |
+| Rename one rectangle out of 1,000 | 419.42 ms | 149.37 ms | **2.8×** |
+| Eight clients each rename a layer in one file (total) | 641.84 ms | 232.96 ms | **2.8×** |
 
-We tested both routes through the same gateway on local Penpot and official MCP 2.20.0. Cold browser timings include launching the editor. Direct calls use no Chromium. Each route had one cold scan, three cold creations per size and 12 trials for each remaining task. Repeated trials show the median. Writes include save confirmation. [Method, slowest times and reproduction steps](docs/performance.md)
+We tested both routes through the same gateway on local Penpot and official MCP 2.20.0. Each route had one cold scan, three cold creations per size and 12 trials for each remaining task. Repeated trials show the median. Only the plugin starts Chromium on cold runs. Writes include save confirmation. [Method, slowest times and reproduction steps](docs/performance.md)
 
-**Direct reads return saved data.** These write timings apply to independent root-level rectangles edited by agents on one gateway. Auto Layout, typography, components and image exports still use the official plugin. Choose Browser mode when people or other services edit the same file.
+**Direct reads return saved data.** Each request revalidates access with Penpot and can reuse the index when the file is unchanged. A [separate comparison of Better MCP versions](docs/performance.md#repeated-reads-across-gateway-versions) measured direct reads on both versions. Median time to rescan 3,000 rectangles fell from 51.08 ms to 13.16 ms (3.88×).
+
+These write timings apply to independent root-level rectangles edited by agents on one gateway. Auto Layout, typography, components and image exports still use the official plugin. Choose Browser mode when people or other services edit the same file.
 
 ## First run on Linux
 
