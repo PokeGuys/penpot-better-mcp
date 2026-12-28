@@ -89,6 +89,15 @@
 5. 預設 `save:"wait"` 會確認儲存。2.20 外掛在 `deferred` 模式也會等待原生儲存。檢查 `_meta.saveState`，若為 `not_confirmed`，交付前呼叫 `flush_document`。腳本失敗仍可能留下部分修改。
 6. 讀回變更才回報數量，附上編輯器連結。需要渲染圖片時使用 `export_shape`。用 `close_document` 釋放不用的 handle，確認 `browserReleased`、`remainingFileHandles` 與 `remainingHandles`。
 
+### 用 `execute_file` 執行本機腳本
+
+管理者設定 `GATEWAY_SCRIPT_DIRS`（以冒號分隔的絕對路徑）後，具編輯權限的 client 會看到 `execute_file`。未設定該變數的 Gateway 或唯讀憑證永遠不會暴露這個工具。
+
+- 傳入 `documentHandle`、允許資料夾內的絕對 `.js` `path`、選填 JSON 物件 `args`（預設 `{}`），以及與 `execute_code` 相同的 `save`、`expectedSnapshotId`、`scope` 與 `queueId`。
+- 每次呼叫都會重新解析真實路徑並讀取最新檔案，並在前面加上 `const args = JSON.parse(...);`，讓腳本直接透過 `args` 取得參數。
+- 組合後的程式碼沿用 `execute_code` 的 100,000 字元上限。路徑不存在、超出允許資料夾、非一般 `.js` 檔或超過上限時，會在派送前直接拒絕（`SCRIPT_NOT_ALLOWED` 或 `SCRIPT_TOO_LARGE`），沒有腳本執行過。
+- 設定的資料夾在啟動時不存在（例如外接碟未掛載）不會阻擋啟動，其餘資料夾照常可用。
+
 ## 多 Agent 協作
 
 每位 Agent 建議用**獨立憑證**連到同一個 Gateway。不同憑證有各自的 handle 和 Plugin 暫存。共用憑證也會共用暫存。請在 client 保留進度。切頁可保留暫存，關閉該編輯器最後一個 handle、閒置回收、容量回收和復原都可能清空暫存。
@@ -107,6 +116,7 @@
 | `DOCUMENT_CONTEXT_CHANGED`、`UNKNOWN_DOCUMENT` | 選擇預期頁面或重新開啟網址，放棄過期的 handle |
 | `CANCELLED` | 已在派送前取消。開始新工作前重新確認設計 |
 | `PLUGIN_PERMISSION_DENIED`、`SCRIPT_SYNTAX_ERROR` | 檢查權限或語法並讀回有無部分修改 |
+| `SCRIPT_NOT_ALLOWED`、`SCRIPT_TOO_LARGE` | 腳本尚未執行。確認 `path` 是 `GATEWAY_SCRIPT_DIRS` 內的一般 `.js` 檔，或縮減腳本與 `args` 至 100,000 字元以內 |
 | `BUSY`、`MEMORY_PRESSURE`、`WORKER_CAPACITY` | 降低並行數，釋放閒置的 handle，檢查尚未完成的儲存，避免強制關閉 |
 | `CHANGES_ROLLED_BACK` | 先前的修改可能已消失。若有 `details.notice`，核對受影響的 ID。警告也可能隨後續呼叫抵達 |
 | `EXECUTION_UNKNOWN`、`SAVE_UNCONFIRMED`、`RECOVERY_REQUIRED` | 不要重送。以 `read_document` 核對儲存版本。若有 `recovery`，重啟後仍會暫停編輯。須由管理者[在伺服器核對](linux.zh-TW.md)後才重新開啟 |

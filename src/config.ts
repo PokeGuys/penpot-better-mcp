@@ -1,5 +1,5 @@
 import { siteRoot, siteUrl } from './site.js';
-import { resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 
 export interface Config {
   baseUrl: string;
@@ -13,6 +13,7 @@ export interface Config {
   idleMs: number;
   diagnostics: boolean;
   maxWorkers: number;
+  scriptDirs: string[];
 }
 
 export function loadConfig(env = process.env): Config {
@@ -25,6 +26,10 @@ export function loadConfig(env = process.env): Config {
   if (routing !== 'explicit' && routing !== 'paired') throw new Error('Use explicit or paired MCP routing.');
   const maxWorkers = Number(env.PENPOT_MAX_WORKERS || 2);
   if (!Number.isSafeInteger(maxWorkers) || maxWorkers < 1 || maxWorkers > 16) throw new Error('PENPOT_MAX_WORKERS must be an integer from 1 to 16');
+  const scriptDirs = (env.GATEWAY_SCRIPT_DIRS || '').split(':').filter(Boolean);
+  for (const dir of scriptDirs) {
+    if (!isAbsolute(dir) || dir.includes('\0')) throw new Error('GATEWAY_SCRIPT_DIRS entries must be absolute paths');
+  }
   return {
     baseUrl: base, routing, writeMode,
     storageState: resolve(env.PENPOT_STORAGE_STATE || '.state/session.json'),
@@ -35,5 +40,6 @@ export function loadConfig(env = process.env): Config {
     idleMs: positive(env.PENPOT_IDLE_MS, 600_000),
     diagnostics: env.PENPOT_DIAGNOSTICS !== 'false',
     maxWorkers,
+    scriptDirs,
   };
 }

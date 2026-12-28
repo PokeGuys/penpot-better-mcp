@@ -89,6 +89,15 @@ With an edit credential, call `export_shape({url, shapeId, mode:"fill", pageId, 
 5. Default `save:"wait"` requests confirmation. The 2.20 Plugin waits for native saving even in `deferred` mode. Check `_meta.saveState`. If it is `not_confirmed`, use `flush_document` before handoff. Even a failed script can partially change the file.
 6. Read back changed values before reporting a change count and include the workspace link. Use `export_shape` for rendered images. Close unused handles with `close_document` and check `browserReleased`, `remainingFileHandles` and `remainingHandles`.
 
+### Running local scripts with `execute_file`
+
+When the server owner configures `GATEWAY_SCRIPT_DIRS` (colon-separated absolute directories), edit-capable clients also see `execute_file`. Read-only credentials and gateways without `GATEWAY_SCRIPT_DIRS` never expose it.
+
+- Pass `documentHandle`, an absolute `.js` `path` inside an allowed directory, optional JSON object `args` (defaults to `{}`), and the same `save`, `expectedSnapshotId`, `scope` and `queueId` options as `execute_code`.
+- The gateway resolves real paths and reads the file fresh on every call, then prepends `const args = JSON.parse(...);` so the script reads parameters from `args`.
+- Combined preamble and script length keeps the 100,000-character limit of `execute_code`. Missing, non-regular, non-`.js`, outside-root or oversized scripts fail before dispatch (`SCRIPT_NOT_ALLOWED` or `SCRIPT_TOO_LARGE`) with no script executed.
+- Configured directories that do not exist at startup (for example an unmounted volume) do not block startup; other configured directories remain usable.
+
 ## Concurrent work
 
 All agents should use the same gateway with **separate credentials**. Each credential has its own handles and Plugin storage. Agents sharing one credential also share storage. Keep progress client-side. Switching pages retains storage, while closing the last handle for that editor, idle reclamation, eviction and recovery can clear it.
@@ -107,6 +116,7 @@ For authorized `penpotMgmt` mutations use `scope:"management"`. This waits for e
 | `DOCUMENT_CONTEXT_CHANGED`, `UNKNOWN_DOCUMENT` | Select the intended page or reopen its URL. Discard stale handles |
 | `CANCELLED` | Cancelled before dispatch. Reassess the design before submitting new work |
 | `PLUGIN_PERMISSION_DENIED`, `SCRIPT_SYNTAX_ERROR` | Check the permission or reported syntax and inspect for partial effects |
+| `SCRIPT_NOT_ALLOWED`, `SCRIPT_TOO_LARGE` | No script ran. Verify `path` is a regular `.js` file inside a configured `GATEWAY_SCRIPT_DIRS` directory, or keep the script and `args` within 100,000 characters |
 | `BUSY`, `MEMORY_PRESSURE`, `WORKER_CAPACITY` | Reduce concurrency, release idle handles and check for unresolved saves. Do not force eviction |
 | `CHANGES_ROLLED_BACK` | Earlier changes may be gone. Check affected IDs in `details.notice` when present. The warning can accompany a later call |
 | `EXECUTION_UNKNOWN`, `SAVE_UNCONFIRMED`, `RECOVERY_REQUIRED` | Never replay. Use `read_document` to compare the saved state. Editing stays paused when `recovery` is present, including across restarts. The operator must [review locally](linux.md) before reopening |

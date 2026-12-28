@@ -4,7 +4,8 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import type { GatewayApi } from './gateway.js';
 import { createMcpServer, type ClientActivity } from './server.js';
 
-export function createHttpApp(gateway: GatewayApi, token: string | Authorize) {
+export function createHttpApp(gateway: GatewayApi, token: string | Authorize, scriptDirs: string[] = []) {
+  const allowedScriptDirs = [...scriptDirs];
   if (typeof token === 'string' && token.length < 32) throw new Error('Gateway bearer token must be at least 32 characters');
   const authorize: Authorize = typeof token === 'string'
     ? async header => authenticate(header, [{name:'default',role:'edit', token}]) : token;
@@ -31,7 +32,7 @@ export function createHttpApp(gateway: GatewayApi, token: string | Authorize) {
       seen.set(key,activity);
       if (seen.size>128) seen.delete(seen.keys().next().value!);
     }
-    const server = createMcpServer(gateway, principal, activity, probe);
+    const server = createMcpServer(gateway, principal, activity, probe, allowedScriptDirs);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => { void transport.close(); void server.close(); });
     try { await server.connect(transport); await transport.handleRequest(req, res, req.body); }

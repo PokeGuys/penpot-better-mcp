@@ -31,7 +31,7 @@ async function main() {
   if (process.argv.includes('--http')) {
     const token = policy ? await managedAccess(policy, config.baseUrl, config.storageState)
       : (await readFile(process.env.GATEWAY_TOKEN_FILE || '.state/gateway-token', 'utf8')).trim();
-    const app = createHttpApp(gateway, token);
+    const app = createHttpApp(gateway, token, config.scriptDirs);
     const control=process.env.GATEWAY_CONTROL_SOCKET ? await startControl(gateway,process.env.GATEWAY_CONTROL_SOCKET) : undefined;
     const server = app.listen(Number(process.env.PORT || 3000), process.env.HOST || '127.0.0.1');
     closeTransport = () => new Promise<void>((resolve, reject) => {
@@ -42,7 +42,7 @@ async function main() {
     console.error('Penpot Better MCP HTTP listener ready');
   } else {
     if (policy) throw new Error('Use ./setup connect to share the HTTP service.');
-    mcp = createMcpServer(gateway);
+    mcp = createMcpServer(gateway, undefined, undefined, false, config.scriptDirs);
     const transport = new StdioServerTransport();
     closeTransport = () => mcp!.close();
     await mcp.connect(transport);
