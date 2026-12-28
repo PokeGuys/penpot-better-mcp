@@ -13,17 +13,17 @@ import { loadScriptFile } from './script-file.js';
 // Stateless HTTP creates a server per request. Share only the immutable schemas,
 // keeping credentials, handlers, cancellation and activity local to each server.
 const url = batchSchema.shape.url;
-const handle = z.object({ documentHandle: z.string().uuid() });
+const handle = z.object({ documentHandle: z.string().uuid().describe('From open_document or open_page. Bound to one file and page.') });
 const openDocument = z.object({ url });
 const readDocument = z.object({ url, ...readOptionsSchema.shape });
 const statusInput = z.object({ url: url.optional() });
 const openPage = handle.extend({ pageId: z.string().uuid() });
 const executeCode = handle.extend({
-  code: z.string().min(1).max(100_000),
-  save: z.enum(['wait', 'deferred']).default('wait'),
-  expectedSnapshotId: readOptionsSchema.shape.snapshotId,
-  scope: z.enum(['file', 'management']).default('file'),
-  queueId: batchSchema.shape.queueId,
+  code: z.string().min(1).max(100_000).describe('Body of an async function. Use return to send a JSON value back.'),
+  save: z.enum(['wait', 'deferred']).default('wait').describe('Penpot waits for saving in both modes. Check _meta.saveState.'),
+  expectedSnapshotId: readOptionsSchema.shape.snapshotId.describe('snapshotId from read_document. If the saved file changed since, the call fails with WRITE_CONFLICT and nothing runs.'),
+  scope: z.enum(['file', 'management']).default('file').describe('management is for requested penpotMgmt changes to files, projects or teams. It runs alone and invalidates all handles.'),
+  queueId: batchSchema.shape.queueId.describe('A fresh UUID, to check or cancel this call with queued_edit while it waits.'),
 });
 const scriptArgsSchema = z
   .unknown()
@@ -32,8 +32,8 @@ const scriptArgsSchema = z
   .default({})
   .meta({ type: 'object', additionalProperties: true });
 const executeFile = executeCode.omit({ code: true }).extend({
-  path: z.string().min(1).max(4096),
-  args: scriptArgsSchema,
+  path: z.string().min(1).max(4096).describe('Absolute path of a .js file inside a directory the server owner allowed.'),
+  args: scriptArgsSchema.describe('JSON object the script reads as args.'),
 });
 const queuedEdit = z.object({
   url: url.optional(),
@@ -114,7 +114,7 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
     return { ...json(opened), ...(opened.result.isError ? { isError: true } : {}) };
   }));
   server.registerTool('execute_code', {
-    description: 'Run trusted Plugin JavaScript. penpotMgmt can change resources outside this file. Use expectedSnapshotId from read_document to reject stale plans before dispatch. Use scope=management for penpotMgmt mutations. They run exclusively and invalidate all handles. Optional unique queueId enables waiting status/cancellation. Penpot 2.20 waits for native saving even with deferred. Never retry uncertain edits blindly.',
+    description: 'Run trusted Plugin JavaScript in the file and page of the handle. penpotMgmt can also change or delete resources outside this file. A script that throws may already have changed the file, so read it back before running it again.',
     inputSchema: executeCode,
     annotations: {readOnlyHint:false,destructiveHint:true,idempotentHint:false},
   }, safe(({documentHandle,code,save,...options},signal) => gateway.execute(documentHandle,code,save,{...options,signal})));
@@ -127,7 +127,7 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
     return gateway.execute(documentHandle, code, save, { ...options, signal });
   }));
   if (gateway.queued) server.registerTool('queued_edit', {
-    description: 'Inspect or cancel your waiting edit using the apply_changes URL or an execute_code documentHandle. An absent ID does not indicate whether the edit ran.',
+    description: 'Inspect or cancel your waiting edit using the apply_changes URL or the documentHandle of a script call. An absent ID does not indicate whether the edit ran.',
     inputSchema: queuedEdit,
   }, safe(async args => {
     if (args.url !== undefined && !args.documentHandle && gateway.queuedByUrl)
@@ -157,6 +157,6 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
       ...result.content,
     ] };
   }));
-  server.registerTool('penpot_api_info', { description: 'Read the upstream API documentation for a type or member.', inputSchema: apiInfo, annotations: { readOnlyHint: true } }, safe(args => gateway.documentation('penpot_api_info', args)));
+  server.registerTool('penpot_api_info', { description: 'Read the upstream Plugin API documentation for one type, such as Board or Text. A long type returns only its signature. Pass member to read one property or method. high_level_overview lists all type names.', inputSchema: apiInfo, annotations: { readOnlyHint: true } }, safe(args => gateway.documentation('penpot_api_info', args)));
   return server;
 }
