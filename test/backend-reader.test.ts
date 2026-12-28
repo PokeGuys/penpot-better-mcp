@@ -667,3 +667,40 @@ test('blank file creation checks the destination, previews duplicates and verifi
   assert.equal(writes.length, 6);
   assert(!JSON.stringify(f.records).includes('Fixture'));
 });
+
+test('project creation checks the team, previews duplicates and verifies the saved project without a browser', async t => {
+  const teamId = id(0), input = { teamId, name: ' Fixture ' }, project = { id: id(3), teamId, name: 'Fixture' };
+  const writes: unknown[] = [];
+  let mode = '';
+  const f = await fixture(async (input, init) => {
+    const args = JSON.parse(String(init?.body));
+    switch (new URL(String(input)).pathname.split('/').pop()) {
+      case 'get-teams': return Response.json([{ id: teamId, name: 'Team' }]);
+      case 'get-projects': return Response.json([project, { ...project, id: id(4), deletedAt: 'old' }]);
+      case 'create-project':
+        writes.push(args);
+        if (mode === 'denied') return new Response(null, { status: 403 });
+        if (mode === 'lost') throw Error('private transport details');
+        return Response.json(mode === 'bad ack' ? { ...project, teamId: id(9) } : project);
+      case 'get-project':
+        assert.deepEqual(args, { id: project.id });
+        return Response.json(mode === 'bad readback' ? { ...project, name: 'Other' } : project);
+      default: assert.fail(String(input));
+    }
+  });
+  const gateway = new Gateway(() => assert.fail('must not allocate a browser'), base, 60000, f.diagnostics, 1, f.reader);
+  t.after(async () => { await gateway.shutdown(); await f.close(); });
+  const create = gateway.createProject!;
+  await assert.rejects(create({ ...input, name: ' ' }), code('INVALID_PROJECT'));
+  await assert.rejects(create({ ...input, teamId: id(9) }), code('TEAM_UNAVAILABLE'));
+  await assert.rejects(create(input, AbortSignal.abort()), code('CANCELLED'));
+  assert.equal(data(await create({ ...input, dryRun: true })).sameNameCount, 1);
+  assert.equal(writes.length, 0);
+  assert.deepEqual(data(await create(input)), { teamId, teamName: 'Team', name: 'Fixture', dryRun: false, projectId: project.id });
+  assert.deepEqual(writes, [{ teamId, name: 'Fixture' }]);
+  mode = 'denied';
+  await assert.rejects(create(input), code('EDIT_DENIED'));
+  for (mode of ['bad ack', 'bad readback', 'lost'])
+    await assert.rejects(create(input), { code: 'CREATE_UNCONFIRMED', outcomeUnknown: true });
+  assert.equal(writes.length, 5);
+});

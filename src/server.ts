@@ -7,7 +7,7 @@ import { GatewayError, publicError } from './errors.js';
 import { readSignal } from './read-retry.js';
 import { gatewayInstructions } from './instructions.js';
 import { batchSchema } from './changes.js';
-import { createFileSchema, listOptionsSchema, readOptionsSchema } from './backend-reader.js';
+import { createFileSchema, createProjectSchema, listOptionsSchema, readOptionsSchema } from './backend-reader.js';
 import { loadScriptFile } from './script-file.js';
 
 // Stateless HTTP creates a server per request. Share only the immutable schemas,
@@ -49,6 +49,7 @@ const exportShape = z.strictObject({
   shapeId: z.union([z.string().uuid(), z.enum(['page', 'selection'])]),
   format: z.enum(['png', 'svg']).default('png'),
   mode: z.enum(['shape', 'fill']).default('shape'),
+  scale: z.number().int().min(1).max(4).default(1).describe('Pixel scale of a rendered PNG. Use 2 for images that go into documents.'),
 });
 const overview = z.object({});
 const apiInfo = z.object({ type: z.string().min(1), member: z.string().optional() });
@@ -96,6 +97,11 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
     inputSchema: createFileSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, safe((args, signal) => gateway.createFile!(args, signal)));
+  if (gateway.createProject) server.registerTool('create_project', {
+    description: 'Create one empty Penpot project in an explicit team without a browser. Use list_documents to choose the team. Preview with dryRun=true to check the team and same-name count. Open handles stay valid. Returns a verified projectId for create_file. Never replay an unconfirmed creation.',
+    inputSchema: createProjectSchema,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  }, safe((args, signal) => gateway.createProject!(args, signal)));
   if (gateway.apply) server.registerTool('apply_changes', {
     description: 'Apply 1–1000 edits to one saved page by workspace URL. Use a real shape UUID or reference an earlier creation by tempId (e.g. $box). Create a rectangle, text or local instance (mainId is a main board on this page) at x,y with optional parentId for a top-level board. create_board with direction enables Flex. Flex positions children in creation order. set_fill replaces all fills with one opaque #RRGGBB. set_text replaces the entire text with a single line. set_flex_gap edits a Flex board. Last value per field wins. Use dryRun to preflight, then pass expectedSnapshotId. Auto assumes only agents on this gateway edit the file. Use mode=browser for live collaboration. A batch runs on one route. Plugin failures may be partial. Never replay an uncertain write.',
     inputSchema: batchSchema,
@@ -138,6 +144,8 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
   server.registerTool('flush_document', { description: 'Wait for prior deferred edits to finish saving before reporting a batch complete. Page switching, worker eviction and normal close also flush automatically.', inputSchema: handle }, safe(args => gateway.flush(args.documentHandle)));
   server.registerTool('export_shape', { description: 'For a single saved PNG fill, pass url, shapeId and mode=fill without opening an editor. Optional pageId and snapshotId guard the saved target. For live exports pass documentHandle instead of url, pageId or snapshotId. The official plugin renders shape, selection or page (PNG or SVG text) or retrieves the original fill (PNG only).', inputSchema: exportShape, annotations: { readOnlyHint: true } }, safe((args, signal) => {
     if (args.mode === 'fill' && args.format !== 'png') throw new GatewayError('INVALID_EXPORT', 'Image fill export supports PNG only.');
+    if (args.scale !== 1 && (args.mode === 'fill' || args.format !== 'png'))
+      throw new GatewayError('INVALID_EXPORT', 'Use scale only with a rendered PNG. Image fills and SVG keep their original size.');
     if (args.url !== undefined) {
       if (args.documentHandle || args.mode !== 'fill' || args.shapeId === 'selection' || args.shapeId === 'page')
         throw new GatewayError('INVALID_EXPORT', 'Use a URL only with mode=fill and a shape UUID. Omit documentHandle.');
@@ -147,7 +155,7 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
     }
     if (!args.documentHandle || args.pageId || args.snapshotId)
       throw new GatewayError('INVALID_EXPORT', 'For live export, pass a documentHandle without pageId or snapshotId.');
-    return gateway.export(args.documentHandle, { shapeId: args.shapeId, format: args.format, mode: args.mode });
+    return gateway.export(args.documentHandle, { shapeId: args.shapeId, format: args.format, mode: args.mode, scale: args.scale });
   }));
   server.registerTool('close_document', { description: 'Confirm active pending saves and release this handle. Closes this client’s editor when its last handle for the file is released. Returns browserReleased, remainingFileHandles and global remainingHandles. Idle reclamation also closes the browser after saving.', inputSchema: handle }, safe(async args => json(await gateway.closeDocument(args.documentHandle))));
   server.registerTool('high_level_overview', { description: 'Read the upstream Penpot Plugin API overview with managed-browser instructions.', inputSchema: overview, annotations: { readOnlyHint: true } }, safe(async () => {

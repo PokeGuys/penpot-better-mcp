@@ -33,6 +33,7 @@ test('named credentials enforce read-only at dispatch, hot revoke and fail close
     checkLogin: async () => {},
     list: async () => ({ content: [] }),
     createFile: async () => ({ content: [] }),
+    createProject: async () => ({ content: [] }),
     clear: () => {},
     read: async () => ({ content: [] }),
   };
@@ -80,6 +81,9 @@ test('named credentials enforce read-only at dispatch, hot revoke and fail close
     const create = { name: 'create_file', arguments: { teamId: randomUUID(), projectId: randomUUID(), name: 'Design' } };
     assert((await r.callTool(create)).isError);
     assert(!(await w.callTool(create)).isError);
+    const project = { name: 'create_project', arguments: { teamId: randomUUID(), name: 'Project' } };
+    assert((await r.callTool(project)).isError);
+    assert(!(await w.callTool(project)).isError);
     assert(r.getInstructions()?.includes('Read-only'));
     const denied = await r.callTool({
       name: 'execute_code',

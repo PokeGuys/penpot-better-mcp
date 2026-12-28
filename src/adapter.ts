@@ -2,7 +2,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { DocumentTarget } from './document.js';
 
 export type SaveMode = 'wait' | 'deferred';
-export interface ExportOptions { shapeId: string; format: 'png' | 'svg'; mode?: 'shape' | 'fill'; }
+export interface ExportOptions { shapeId: string; format: 'png' | 'svg'; mode?: 'shape' | 'fill'; scale?: number; }
 
 /** Operation boundary for a future backend API adapter. No browser types cross it. */
 export interface DesignAdapter {

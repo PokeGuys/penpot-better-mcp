@@ -12,7 +12,7 @@ Read-only credentials also have `gateway_status({url})`. Check both client acces
 
 ## Start with an empty project
 
-Use `list_documents({})` for teams and `list_documents({teamId})` for projects. With edit permission, call `create_file({teamId, projectId, name, dryRun:true})` to check the destination and count visible files with the same name. Preview does not guarantee permission to create. After approval, pass the same values with `dryRun:false` (the default). The name must be 1–250 characters. There is no implicit project.
+Use `list_documents({})` for teams and `list_documents({teamId})` for projects. With edit permission, call `create_file({teamId, projectId, name, dryRun:true})` to check the destination and count visible files with the same name. Preview does not guarantee permission to create. After approval, pass the same values with `dryRun:false` (the default). The name must be 1–250 characters. There is no implicit project. Use `create_project({teamId, name})` when the request needs a new one.
 
 Creation waits for previous work and requires pending recovery to be resolved. It preserves existing handles. Penpot assigns the ID. The gateway checks the saved file and returns `fileId`, `pageId`, `snapshotId` and `url` without opening Chromium. Use that URL with `read_document` or `apply_changes`. If the reply is lost or you see `CREATE_UNCONFIRMED`, inspect `list_documents({teamId, projectId})` and compare IDs before deciding what to do. Names can repeat. Never retry automatically.
 
@@ -87,7 +87,7 @@ With an edit credential, call `export_shape({url, shapeId, mode:"fill", pageId, 
 3. To switch pages call `open_page({documentHandle,pageId})` and use its **new** handle. For a new page, return its ID from `penpot.createPage()` first. Switch files with `open_document`. Avoid navigating inside a design script.
 4. For changes planned from saved data pass `expectedSnapshotId` from the read. Check the old value again inside the same script. Await asynchronous modifications and return only relevant IDs and values. Start with batches of about 100 shapes and adjust to the workload.
 5. Default `save:"wait"` requests confirmation. The 2.20 Plugin waits for native saving even in `deferred` mode. Check `_meta.saveState`. If it is `not_confirmed`, use `flush_document` before handoff. Even a failed script can partially change the file.
-6. Read back changed values before reporting a change count and include the workspace link. Use `export_shape` for rendered images. Close unused handles with `close_document` and check `browserReleased`, `remainingFileHandles` and `remainingHandles`.
+6. Read back changed values before reporting a change count and include the workspace link. Use `export_shape` for rendered images, with `scale:2` for a PNG that goes into a document. Close unused handles with `close_document` and check `browserReleased`, `remainingFileHandles` and `remainingHandles`.
 
 ### Running local scripts with `execute_file`
 

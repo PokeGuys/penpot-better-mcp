@@ -606,9 +606,24 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     else await this.waitForSave();
   }
 
-  async exportShape(target: DocumentTarget, args: ExportOptions) {
+  async exportShape(target: DocumentTarget, { scale = 1, ...args }: ExportOptions): Promise<CallToolResult> {
     await this.activate(target);
-    return this.call('export_shape', { ...args, mode: args.mode || 'shape' });
+    if (scale === 1) return this.call('export_shape', { ...args, mode: args.mode || 'shape' });
+    // The official export tool has no scale. Its script tool returns a byte
+    // array as base64, so render the same shape there with the same short wait.
+    const shape = args.shapeId === 'selection' ? 'penpot.selection[0]' : args.shapeId === 'page' ? 'penpot.root'
+      : `penpotUtils.findShapeById(${JSON.stringify(args.shapeId)})`;
+    const result = await this.call('execute_code', { code: `const shape = ${shape};
+if (!shape) throw new Error('Shape not found');
+await new Promise(resolve => setTimeout(resolve, 200));
+return shape.export({ type: 'png', scale: ${scale} });` });
+    if (result.isError) return result;
+    const text = result.content.find(item => item.type === 'text');
+    let image;
+    try { image = text?.type === 'text' && JSON.parse(text.text).result; } catch { /* Reported below. */ }
+    if (image?.__type !== 'base64' || typeof image.data !== 'string')
+      throw new GatewayError('INVALID_EXPORT', 'Penpot did not return a PNG for this shape.');
+    return { content: [{ type: 'image', data: image.data, mimeType: 'image/png' }] };
   }
 
   async documentation(name: 'high_level_overview' | 'penpot_api_info', args: Record<string, unknown>) { return this.call(name, args); }

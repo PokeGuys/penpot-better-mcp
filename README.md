@@ -123,6 +123,7 @@ Read-only connections have access to the first three tools. All other tools, inc
 | `list_documents` | Browse teams, projects and files or search across a team with full paths |
 | `read_document` | Read saved summaries, shapes, statistics, design tokens, pages and object subtrees |
 | `gateway_status` | Check login, reads, official MCP, browser count, queue and optional file access |
+| `create_project` | Preview or create an empty project in a specified team, returning its ID for `create_file` |
 | `create_file` | Preview or create a blank file in a specified team and project, returning a verified workspace URL |
 | `apply_changes` | Preview or apply a batch by URL. Create boards, rectangles, text and component instances or update layers |
 | `open_document`, `inspect_document`, `open_page` | Open a managed editor, inspect capabilities and select a page |

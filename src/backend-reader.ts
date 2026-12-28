@@ -39,8 +39,11 @@ export const createFileSchema = z.strictObject({
   dryRun: z.boolean().default(false),
 });
 export type CreateFileInput = z.input<typeof createFileSchema>;
+export const createProjectSchema = createFileSchema.omit({ projectId: true });
+export type CreateProjectInput = z.input<typeof createProjectSchema>;
 export interface SavedDocumentReader {
   createFile?(input: CreateFileInput, signal?: AbortSignal): Promise<CallToolResult>;
+  createProject?(input: CreateProjectInput, signal?: AbortSignal): Promise<CallToolResult>;
   readonly changes?: ChangeStore;
   read(target: DocumentTarget, options?: ReadOptions): Promise<CallToolResult>;
   readFill?(target: DocumentTarget, shapeId: string, snapshotId?: string): Promise<CallToolResult>;
@@ -534,6 +537,61 @@ export class BackendReader implements SavedDocumentReader {
         throw new GatewayError('CREATE_UNCONFIRMED',
           'The file may exist. Check list_documents in this project before creating another file.', true,
           { teamId, projectId, ...(fileId ? { fileId } : {}) });
+      }
+    }));
+  }
+
+  async createProject(input: CreateProjectInput, signal?: AbortSignal): Promise<CallToolResult> {
+    const parsed = createProjectSchema.safeParse(input);
+    if (!parsed.success) throw new GatewayError('INVALID_PROJECT', 'Specify a team and project name (1–250 characters).');
+    const { teamId, name, dryRun } = parsed.data;
+    return this.bounded(() => this.diagnostics.span('backendMs', async () => {
+      // As in createFile, cancellation stops at the request that creates.
+      const preflight = <T>(read: () => Promise<T>) => signal ? readSignal.run(signal, read) : read();
+      const team = (await preflight(() => this.request('get-teams', {}, activeEntries))).find(t => t.id === teamId);
+      if (!team) throw new GatewayError('TEAM_UNAVAILABLE', 'Choose an accessible team with list_documents. No project was created.');
+      const destination = { teamId, teamName: team.name, name };
+      if (dryRun) {
+        const projects = await preflight(() => this.request('get-projects', { teamId }, activeEntries));
+        const sameNameCount = projects.filter(p => p.teamId === teamId && p.name === name).length;
+        return outputJson({ ...destination, dryRun, sameNameCount });
+      }
+      const endpoint = siteUrl(this.config.baseUrl, 'api/rpc/command/create-project');
+      const cookie = await preflight(() => this.cookieHeader(endpoint));
+      if (signal?.aborted) throw new GatewayError('CANCELLED', 'No project was created.');
+      let projectId: string | undefined;
+      try {
+        this.diagnostics.count('backendCalls');
+        const response = await this.fetcher(endpoint, {
+          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(this.config.timeoutMs),
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json', Cookie: cookie },
+          body: JSON.stringify({ teamId, name }),
+        });
+        if (response.status !== 200) {
+          await response.body?.cancel();
+          if ([401, 403, 404].includes(response.status))
+            throw new GatewayError('EDIT_DENIED', 'Check Penpot login and team edit access.');
+          if ([400, 409, 413, 422, 429].includes(response.status))
+            throw new GatewayError('WRITE_REJECTED', 'Penpot rejected project creation.', false, { status: response.status });
+          throw new Error();
+        }
+        const raw = await this.download(response);
+        this.diagnostics.bytes(raw.length);
+        const matches = (value: unknown): value is ObjectData & { id: string } => object(value) &&
+          value.teamId === teamId && value.name === name && value.id !== rootId && identifier.safeParse(value.id).success;
+        const ack = parseJson(raw);
+        if (!matches(ack)) throw new Error();
+        const createdId = projectId = ack.id;
+        return await this.request('get-project', { id: createdId }, entry => {
+          const project = parseJson(entry.raw);
+          if (!matches(project) || project.id !== createdId) throw new Error();
+          return outputJson({ ...destination, dryRun, projectId: createdId });
+        }, 'fresh');
+      } catch (error) {
+        if (error instanceof GatewayError && ['EDIT_DENIED', 'WRITE_REJECTED'].includes(error.code)) throw error;
+        throw new GatewayError('CREATE_UNCONFIRMED',
+          'The project may exist. Check list_documents in this team before creating another project.', true,
+          { teamId, ...(projectId ? { projectId } : {}) });
       }
     }));
   }

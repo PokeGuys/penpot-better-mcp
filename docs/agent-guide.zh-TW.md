@@ -12,7 +12,7 @@
 
 ## 從空專案開始
 
-用 `list_documents({})` 找團隊，再用 `list_documents({teamId})` 選專案。具編輯權限時，呼叫 `create_file({teamId, projectId, name, dryRun:true})` 預覽目的地與可見的同名檔案數。預覽成功仍需 Penpot 授權才能建立。確認後帶入相同參數並設 `dryRun:false`（預設）。檔名長度限 1 至 250 字元，必須明確指定專案。
+用 `list_documents({})` 找團隊，再用 `list_documents({teamId})` 選專案。具編輯權限時，呼叫 `create_file({teamId, projectId, name, dryRun:true})` 預覽目的地與可見的同名檔案數。預覽成功仍需 Penpot 授權才能建立。確認後帶入相同參數並設 `dryRun:false`（預設）。檔名長度限 1 至 250 字元，必須明確指定專案。需要新專案時使用 `create_project({teamId, name})`。
 
 建檔會等待先前工作，若尚有待復原檔案，請先交由管理者處理。既有 handle 會保留。Penpot 分配 ID 後，Gateway 直接讀回確認，回傳 `fileId`、`pageId`、`snapshotId` 及 `url`，不必啟動 Chromium。可直接用該網址呼叫 `read_document` 或 `apply_changes`。若回應遺失或收到 `CREATE_UNCONFIRMED`，先用 `list_documents({teamId, projectId})` 查清單並核對 ID。檔名可重複，請勿自動重送。
 
@@ -87,7 +87,7 @@
 3. 切頁時呼叫 `open_page({documentHandle,pageId})` 並使用**新 handle**。建立頁面時，先從腳本傳回 `penpot.createPage()` 產生的頁面 ID。換檔請用 `open_document`，避免在腳本內導航。
 4. 依據已儲存資料修改時，把快照傳入 `expectedSnapshotId`。在同一個腳本內再次檢查舊值，等待所有非同步修改完成，只回傳必要 ID 與數值。大量修改可先從每批約 100 個圖形開始。
 5. 預設 `save:"wait"` 會確認儲存。2.20 外掛在 `deferred` 模式也會等待原生儲存。檢查 `_meta.saveState`，若為 `not_confirmed`，交付前呼叫 `flush_document`。腳本失敗仍可能留下部分修改。
-6. 讀回變更才回報數量，附上編輯器連結。需要渲染圖片時使用 `export_shape`。用 `close_document` 釋放不用的 handle，確認 `browserReleased`、`remainingFileHandles` 與 `remainingHandles`。
+6. 讀回變更才回報數量，附上編輯器連結。需要渲染圖片時使用 `export_shape`，放進文件的 PNG 加上 `scale:2`。用 `close_document` 釋放不用的 handle，確認 `browserReleased`、`remainingFileHandles` 與 `remainingHandles`。
 
 ### 用 `execute_file` 執行本機腳本
 

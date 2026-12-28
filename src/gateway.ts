@@ -16,6 +16,7 @@ export type GatewayApi = Pick<DocumentWorker, 'open' | 'openPage' | 'inspect' | 
   exportSavedFill?: (url: string, shapeId: string, pageId?: string, snapshotId?: string) => ReturnType<SavedDocumentReader['read']>;
   list?: SavedDocumentReader['list'];
   createFile?: SavedDocumentReader['createFile'];
+  createProject?: SavedDocumentReader['createProject'];
   apply?: (input: BatchInput, signal?: AbortSignal) => ReturnType<DocumentWorker['applyBatch']>;
   queuedByUrl?: (url: string, queueId: string, cancel: boolean) => unknown;
   queued?: (handle: string, queueId:string, cancel:boolean) => unknown;
@@ -39,6 +40,7 @@ export class Gateway implements GatewayApi {
   readonly apply?: GatewayApi['apply'];
   readonly list?: SavedDocumentReader['list'];
   readonly createFile?: SavedDocumentReader['createFile'];
+  readonly createProject?: SavedDocumentReader['createProject'];
   constructor(private readonly createAdapter: (fileId?: string) => DesignAdapter, private readonly baseUrl: string,
     private readonly idleMs = 600_000, private readonly diagnostics = new Diagnostics(), maxWorkers = 2,
     private readonly reader?: SavedDocumentReader,
@@ -62,6 +64,12 @@ export class Gateway implements GatewayApi {
       if (input.dryRun === true) return this.admit('create_file', run);
       // New IDs cannot invalidate existing handles. Serialize management
       // mutations and check outstanding saves without retiring unrelated editors.
+      return this.exclusive(async () => { await this.prepareManagement(); return run(); }, signal);
+    };
+    const createProject = reader?.createProject?.bind(reader);
+    if (createProject) this.createProject = (input, signal) => {
+      const run = () => this.diagnostics.run('create_project', performance.now(), 0, () => createProject(input, signal));
+      if (input.dryRun === true) return this.admit('create_project', run);
       return this.exclusive(async () => { await this.prepareManagement(); return run(); }, signal);
     };
     const list = reader?.list?.bind(reader);
