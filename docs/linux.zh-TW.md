@@ -74,4 +74,4 @@ PENPOT_LOGIN_PASSWORD_FILE=.state/penpot-password
 - 每個安裝目錄使用一個站點和帳號。連線預設名為 default。切換帳號後請為 `connect`、`codex`、`export` 和權限指令指定新的名稱。每個 Agent 建議獨立憑證，所有連線共用排程器。同檔跨頁依序執行，閒置十分鐘後自動釋放瀏覽器。記憶體較小可在私人 `.env` 設 `PENPOT_MAX_WORKERS=1`，再執行 `./setup stop` 和 `./setup start`。
 - 設計和帳號資料由 Penpot 管理。請保護整個 `.state` 和 `.env`，備份時包含 `.state/recovery`。請勿直接取代登入檔或刪除復原紀錄。重新啟動不會解除未確認的寫入。撤銷本機連線不會刪除 Penpot 金鑰。
 - 既有手動部署先確認站點版本，必要時保留舊版 `PENPOT_MCP_IMAGE`。等工作完成後執行 `./setup adopt`，確認保留原本的編輯權限後輸入 KEEP。精靈會備份設定並沿用原憑證。平常重跑不覆寫既有設定。更新此工具不會升級 Penpot 或資料庫。
-- 正式版預設搭配 Penpot 2.20.0，首次啟用編輯需能取得固定的官方 MCP 映像。2.18.6 相容站需在啟用前設定 `PENPOT_MCP_IMAGE=penpotapp/mcp@sha256:08292a1e3b6e0993a6eae8f6b6f5cdce6aa69023327511400b3dc8dd0f69c8fa` 和 `PENPOT_MCP_ROUTING=explicit`。官方版本不符時可繼續唯讀。
+- 正式版預設搭配 Penpot 2.20.0，首次啟用編輯需能取得固定的官方 MCP 映像。2.18 和 2.19 缺少原生儲存確認，因此拒絕編輯。官方版本不符時可繼續唯讀。

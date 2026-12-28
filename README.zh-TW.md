@@ -169,7 +169,7 @@ docker compose up -d upstream gateway
 
 需要單一手動 stdio 程序時，先停止 HTTP Gateway，啟動 `docker compose up -d upstream`，再使用 `docker compose run --rm --no-deps -T gateway --stdio`。獨立程序之間無法共用佇列。Compose 將同一組狀態鎖給單一 Gateway。
 
-預設固定官方 2.20.0 映像。舊版 2.18.6 站點請依範例設定 `PENPOT_MCP_IMAGE` 並保留 `PENPOT_MCP_ROUTING=explicit`。手動模式預設顯式選擇 session。`paired` 限已驗證按 token 隔離的私有官方服務。升級本工具不會更動 Penpot 站點或資料庫。
+預設固定官方 2.20.0 映像。編輯需要 Penpot 2.20 以上，2.18 和 2.19 站點只能讀取已儲存的內容。手動模式預設顯式選擇 session。`paired` 限已驗證按 token 隔離的私有官方服務。升級本工具不會更動 Penpot 站點或資料庫。
 
 `GATEWAY_PORT` 預設 4545，需與 client 網址一致。`PENPOT_IDLE_MS` 預設 600000，`PENPOT_MAX_WORKERS` 可設 1 到 16，`PENPOT_DIAGNOSTICS=false` 可關閉日常日誌。`GATEWAY_STOP_GRACE_PERIOD` 預設五分鐘，縮短可能中斷儲存。重啟後請重新開檔。
 

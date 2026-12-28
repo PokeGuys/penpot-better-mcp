@@ -169,7 +169,7 @@ For Streamable HTTP, use `GATEWAY_HTTP_URL` and keep `Authorization: Bearer <tok
 
 For a single manual stdio process, stop the HTTP gateway, run `docker compose up -d upstream`, then `docker compose run --rm --no-deps -T gateway --stdio`. Separate processes cannot share queues. Compose locks the state directory to one gateway.
 
-The default official image is pinned to 2.20.0. For 2.18.6 sites set `PENPOT_MCP_IMAGE` as shown in the example and keep `PENPOT_MCP_ROUTING=explicit`. Manual mode defaults to explicit session selection. Only use `paired` with a private official service verified to isolate connections by token. Upgrading this gateway leaves the Penpot site and database untouched.
+The default official image is pinned to 2.20.0. Editing needs Penpot 2.20 or newer. On 2.18 and 2.19 sites only saved reads work. Manual mode defaults to explicit session selection. Only use `paired` with a private official service verified to isolate connections by token. Upgrading this gateway leaves the Penpot site and database untouched.
 
 Match `GATEWAY_PORT` (default 4545) to the client URL. `PENPOT_IDLE_MS` defaults to 600000. `PENPOT_MAX_WORKERS` allows 1 through 16. `PENPOT_DIAGNOSTICS=false` disables routine logs. Shortening `GATEWAY_STOP_GRACE_PERIOD` from five minutes can interrupt saving. Reopen handles after a restart.
 

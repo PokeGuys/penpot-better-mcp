@@ -46,7 +46,7 @@ npm run test:reads
 ## 發行前驗證
 
 - `npm run test:official` 需要網路。確認 [2.20.0](https://github.com/penpot/penpot/releases/tag/2.20.0) 和 [2.20.1-RC2](https://github.com/penpot/penpot/releases/tag/2.20.1-RC2) 的六個 MCP 檔案相同，以及四項讀取指令存在。原始碼比對無法證明執行期相容。
-- 用 `npm run test:legacy` 測試 2.18.6。用 `node --import tsx test/compatibility.ts --subpath` 測試 2.20.0 的 `/penpot/` 子路徑。每次建立獨立 Compose 專案，使用 19002、14421 和 14422，驗證登入、讀取、編輯、確認儲存、冷啟動重開、匯出 PNG 和強制 Browser 批次。子路徑測試另比對已儲存的填圖與上傳的 PNG。結束時只移除該次測試的 volumes。
+- `npm run test:legacy` 針對 2.18.6，該版本現在拒絕編輯，因此無法跑完。用 `node --import tsx test/compatibility.ts --subpath` 測試 2.20.0 的 `/penpot/` 子路徑。每次建立獨立 Compose 專案，使用 19002、14421 和 14422，驗證登入、讀取、編輯、確認儲存、冷啟動重開、匯出 PNG 和強制 Browser 批次。子路徑測試另比對已儲存的填圖與上傳的 PNG。結束時只移除該次測試的 volumes。
 - `npm run test:candidate` 需要已核對的 `RC_FRONTEND_DIGEST`、`RC_BACKEND_DIGEST`、`RC_EXPORTER_DIGEST` 與 `RC_MCP_DIGEST`，各填 64 位十六進位字元。缺少時在部署前停止。本次候選版只比對官方原始碼。
 - `npm run package:linux` 依 Docker daemon 的 Linux 架構產生發行包與 SHA-256 檔。在 `test-results/` 驗證後解壓到空目錄。依[Linux 指南](linux.zh-TW.md)使用測試帳號，驗證初次連線唯讀、真實 client 呼叫、編輯授權和移除憑證。Codex 測試使用臨時 `CODEX_HOME`。
 

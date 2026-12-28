@@ -28,7 +28,7 @@ flowchart LR
 - `./setup connect` bridges SDK stdio to the same loopback HTTP process. Compose locks the recovery directory with `flock`. This protects one installation. Separately deployed gateways do not coordinate. The manual single-token workflow grants full editing.
 - Profiles use HTTPS except for loopback test sites. The editor, backend and Plugin relay share the site subpath. Routing rejects viewer links, conflicting IDs and other sites. An unqualified page becomes bound to the actual page on open. Handles remain page-specific through eviction.
 - Guided installs select `PENPOT_MCP_ROUTING=paired` with the pinned private official `--multi-user` server. Each new managed tab gets a fresh HTTP and WebSocket pairing token. The relay forwards only the site's MCP socket without parsing the handshake. The official server selects a sole session or refuses dispatch. These tokens are internal routing data. Keep sidecar ports private.
-- Manual deployments default to `explicit`. The relay obtains the acknowledged `sessionId` when supported. The legacy 2.18 service uses token pairing. Collaboration traffic continues to Penpot.
+- Manual deployments default to `explicit`. The relay obtains the acknowledged `sessionId` when supported. Collaboration traffic continues to Penpot.
 
 ## Batch routing
 
@@ -47,7 +47,7 @@ The gateway accepts 32 operations per file, 128 globally and up to 128 handles i
 ## Saving and review
 
 1. Before dispatch, a private intent record is created in `.state/recovery` under a hash of site and file ID. It stores a random ID, timestamp and reason. Crashes can leave a conservative hold even if the script never ran.
-2. In a ready 2.20 workspace, the official Plugin waits for `waitForSave` even with deferred calls. A successful response with no unresolved or failed save request can confirm the edit. On a thrown script, a guarded no-op in the original editor can supply the native wait. A failed script stays failed. Only 2.18 uses a stable toolbar indicator.
+2. In a ready 2.20 workspace, the official Plugin waits for `waitForSave` even with deferred calls. A successful response with no unresolved or failed save request can confirm the edit. On a thrown script, a guarded no-op in the original editor can supply the native wait. A failed script stays failed. Sites without `waitForSave`, such as 2.18 and 2.19, cannot be edited.
 3. Timeouts retire the editor. A rollback may be reported on the next successful result, including a probe. When a rejection lacks affected IDs, a single guarded no-op can collect the detailed notice. There is no automatic replay.
 4. Unknown execution, unconfirmed saving and rollbacks suspend this file across restarts. Saved reads include `recovery`. A local operator reviews the current snapshot through a private Unix socket. Acknowledgement closes stale editors and revalidates the snapshot before resuming. Discarding edits still stuck in a live editor requires an additional explicit confirmation. See [operator instructions](linux.md).
 5. Maintenance drains the gateway before stopping. On signal shutdown, failure keeps recovery available and retries every five seconds. Compose allows five minutes before forced termination. Reopen handles after restarting.
