@@ -83,7 +83,7 @@ With an edit credential, call `export_shape({url, shapeId, mode:"fill", pageId, 
 ## Plugin scripts and exports
 
 1. Verify the file, page, target IDs and current values. Call `open_document({url})` for a `documentHandle`. The gateway handles the browser and session. Check the actual page, particularly if the URL had no page ID.
-2. Use `inspect_document` for pages and capabilities. Check `management`, `waitForSave` and `features`. Read `high_level_overview` and relevant `penpot_api_info` before using unfamiliar Plugin members.
+2. Use `inspect_document` for pages and capabilities. Check `management`, `waitForSave` and `features`. Read `high_level_overview` and relevant `penpot_api_info` before using unfamiliar Plugin members. `high_level_overview` returns scripts, shapes and text by default and lists the other sections. Pass `sections:["Layout Systems"]` before using layouts, components or design tokens.
 3. To switch pages call `open_page({documentHandle,pageId})` and use its **new** handle. For a new page, return its ID from `penpot.createPage()` first. Switch files with `open_document`. Avoid navigating inside a design script.
 4. For changes planned from saved data pass `expectedSnapshotId` from the read. Check the old value again inside the same script. Await asynchronous modifications and return only relevant IDs and values. Start with batches of about 100 shapes and adjust to the workload.
 5. Default `save:"wait"` requests confirmation. The 2.20 Plugin waits for native saving even in `deferred` mode. Check `_meta.saveState`. If it is `not_confirmed`, use `flush_document` before handoff. Even a failed script can partially change the file.

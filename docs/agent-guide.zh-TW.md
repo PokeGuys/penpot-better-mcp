@@ -83,7 +83,7 @@
 ## 外掛腳本與匯出
 
 1. 核對檔案、頁面、物件 ID 與舊值。呼叫 `open_document({url})` 取得 `documentHandle`。Gateway 自行處理瀏覽器和 session。若網址未指定頁面，請確認實際開啟的頁面。
-2. 用 `inspect_document` 查看頁面和能力，注意 `management`、`waitForSave` 及 `features`。使用不熟悉的 Plugin API 前查閱 `high_level_overview` 和 `penpot_api_info`。
+2. 用 `inspect_document` 查看頁面和能力，注意 `management`、`waitForSave` 及 `features`。使用不熟悉的 Plugin API 前查閱 `high_level_overview` 和 `penpot_api_info`。`high_level_overview` 預設只回傳腳本、圖形與文字三章並列出其他章節。使用排版、元件或 Design Tokens 前，先以 `sections:["Layout Systems"]` 這類參數讀取對應章節。
 3. 切頁時呼叫 `open_page({documentHandle,pageId})` 並使用**新 handle**。建立頁面時，先從腳本傳回 `penpot.createPage()` 產生的頁面 ID。換檔請用 `open_document`，避免在腳本內導航。
 4. 依據已儲存資料修改時，把快照傳入 `expectedSnapshotId`。在同一個腳本內再次檢查舊值，等待所有非同步修改完成，只回傳必要 ID 與數值。大量修改可先從每批約 100 個圖形開始。
 5. 預設 `save:"wait"` 會確認儲存。2.20 外掛在 `deferred` 模式也會等待原生儲存。檢查 `_meta.saveState`，若為 `not_confirmed`，交付前呼叫 `flush_document`。腳本失敗仍可能留下部分修改。

@@ -6,6 +6,7 @@ import type { GatewayApi } from './gateway.js';
 import { GatewayError, publicError } from './errors.js';
 import { readSignal } from './read-retry.js';
 import { gatewayInstructions } from './instructions.js';
+import { selectOverview } from './overview.js';
 import { batchSchema } from './changes.js';
 import { createFileSchema, createProjectSchema, listOptionsSchema, readOptionsSchema } from './backend-reader.js';
 import { loadScriptFile } from './script-file.js';
@@ -46,12 +47,14 @@ const exportShape = z.strictObject({
   url: url.optional(),
   pageId: batchSchema.shape.pageId,
   snapshotId: readOptionsSchema.shape.snapshotId,
-  shapeId: z.union([z.string().uuid(), z.enum(['page', 'selection'])]),
+  shapeId: z.union([z.string().uuid(), z.enum(['page', 'selection'])])
+    .describe('For a PNG use the UUID of a board or shape. Penpot 2.20 fails to render a whole page as PNG.'),
   format: z.enum(['png', 'svg']).default('png'),
   mode: z.enum(['shape', 'fill']).default('shape'),
   scale: z.number().int().min(1).max(4).default(1).describe('Pixel scale of a rendered PNG. Use 2 for images that go into documents.'),
 });
-const overview = z.object({});
+const overview = z.object({ sections: z.array(z.string().max(200)).min(1).max(20).optional()
+  .describe('Titles from the list in the default reply, or ["all"] for the whole guide.') });
 const apiInfo = z.object({ type: z.string().min(1), member: z.string().optional() });
 
 function json(value: unknown): CallToolResult { return { content: [{ type: 'text', text: JSON.stringify(value) }] }; }
@@ -158,12 +161,11 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
     return gateway.export(args.documentHandle, { shapeId: args.shapeId, format: args.format, mode: args.mode, scale: args.scale });
   }));
   server.registerTool('close_document', { description: 'Confirm active pending saves and release this handle. Closes this client’s editor when its last handle for the file is released. Returns browserReleased, remainingFileHandles and global remainingHandles. Idle reclamation also closes the browser after saving.', inputSchema: handle }, safe(async args => json(await gateway.closeDocument(args.documentHandle))));
-  server.registerTool('high_level_overview', { description: 'Read the upstream Penpot Plugin API overview with managed-browser instructions.', inputSchema: overview, annotations: { readOnlyHint: true } }, safe(async () => {
+  server.registerTool('high_level_overview', { description: 'Read the official Penpot Plugin API guide. By default it returns how to run scripts, shape properties and text, with a list of the other sections, such as layouts, components, design tokens and penpotMgmt. Pass sections to read those.', inputSchema: overview, annotations: { readOnlyHint: true } }, safe(async ({ sections }) => {
     const result = await gateway.documentation('high_level_overview', {});
-    return { ...result, content: [
-      { type: 'text', text: gatewayInstructions },
-      ...result.content,
-    ] };
+    if (result.isError) return result;
+    const content = result.content.map(item => item.type === 'text' ? { ...item, text: selectOverview(item.text, sections) } : item);
+    return { ...result, content: sections ? content : [{ type: 'text', text: gatewayInstructions }, ...content] };
   }));
   server.registerTool('penpot_api_info', { description: 'Read the upstream Plugin API documentation for one type, such as Board or Text. A long type returns only its signature. Pass member to read one property or method. high_level_overview lists all type names.', inputSchema: apiInfo, annotations: { readOnlyHint: true } }, safe(args => gateway.documentation('penpot_api_info', args)));
   return server;
