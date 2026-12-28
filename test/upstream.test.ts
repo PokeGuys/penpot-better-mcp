@@ -121,11 +121,13 @@ test('native fallback after a thrown script only probes the original workspace a
   assert.equal(adapter['editor']!.pending,false);
 });
 
-test('missing save support on modern releases cannot select the legacy UI heuristic',async()=>{
+test('releases without native save support cannot be edited',async()=>{
   const target={fileId:'file',url:'https://penpot.example'};
-  const adapter=new HeadlessAdapter(loadConfig({}));
-  adapter['client']={callTool:async()=>text(JSON.stringify({result:{fileId:'file',version:'2.20.0',ready:true,nativeSave:false}}))} as any;
-  await assert.rejects(adapter['matches'](target),{code:'PLUGIN_INCOMPATIBLE'});
+  for (const version of ['2.18.6','2.19.5','2.20.0']) {
+    const adapter=new HeadlessAdapter(loadConfig({}));
+    adapter['client']={callTool:async()=>text(JSON.stringify({result:{fileId:'file',version,ready:true,nativeSave:false}}))} as any;
+    await assert.rejects(adapter['matches'](target),{code:'PLUGIN_INCOMPATIBLE'},version);
+  }
 });
 
 test('warm inspection checks identity and native saving in one metadata call before confirming edits', async () => {

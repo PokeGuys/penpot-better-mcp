@@ -395,14 +395,14 @@ export class HeadlessAdapter implements DesignAdapter {
     let data;
     try { data=JSON.parse(text.text).result; } catch { return false; }
     if (!data?.ready || data.fileId !== target.fileId || (target.pageId && data.pageId !== target.pageId)) return false;
-    this.checkSaveSupport(data.version, data.nativeSave);
+    this.checkSaveSupport(data.nativeSave);
     return true;
   }
 
-  private checkSaveSupport(version: unknown, waitForSave: unknown) {
+  private checkSaveSupport(waitForSave: unknown) {
     const native = this.sessionRequired && waitForSave === true;
-    if (!native && !/^2\.18\./.test(String(version)))
-      throw new GatewayError('PLUGIN_INCOMPATIBLE','Cannot verify native save support. Check the Penpot and MCP versions. Saved reads are still available.');
+    if (!native)
+      throw new GatewayError('PLUGIN_INCOMPATIBLE','Cannot verify native save support. Editing needs Penpot 2.20 or newer with the matching MCP version. Saved reads are still available.');
     if (this.editor) this.editor.nativeSave = native;
   }
 
@@ -504,7 +504,7 @@ return gatewayValue;` });
       const info = body?.type === 'text' && JSON.parse(body.text).result;
       if (!info?.pageId || info.fileId !== target.fileId || (target.pageId && info.pageId !== target.pageId))
         throw new GatewayError('CONTEXT_MISMATCH', 'The editor did not confirm the requested file and page.');
-      this.checkSaveSupport(info.version, info.capabilities?.waitForSave);
+      this.checkSaveSupport(info.capabilities?.waitForSave);
       // Bind an unqualified URL to the actual page, including after eviction.
       if (!target.pageId) Object.assign(target, targetPage(target, info.pageId));
     }
