@@ -11,6 +11,8 @@ import { rootId, unconfirmed, type ChangeStore, type Change, type Snapshot } fro
 import { GatewayError } from './errors.js';
 import { readSignal, retryRead, temporaryStatus, TemporaryReadFailure, waitForShared } from './read-retry.js';
 import { checkPng, invalidImage } from './png.js';
+import { exportMime, exportRequest, exportedAssetId, isExport, maxExportBytes, unzip, type SavedExportOptions, type SavedShape } from './saved-export.js';
+import { libraryItems, librarySearchSchema, matchLibraryItems, type LibraryItem, type LibrarySearch } from './library-search.js';
 
 export const readOptionsSchema = z.object({
   view: z.enum(['summary', 'shapes', 'stats', 'tokens', 'page', 'subtree']).default('summary'),
@@ -47,13 +49,15 @@ export interface SavedDocumentReader {
   readonly changes?: ChangeStore;
   read(target: DocumentTarget, options?: ReadOptions): Promise<CallToolResult>;
   readFill?(target: DocumentTarget, shapeId: string, snapshotId?: string): Promise<CallToolResult>;
+  renderSaved?(target: DocumentTarget, options: SavedExportOptions, snapshotId?: string): Promise<CallToolResult>;
+  searchLibraries?(input: LibrarySearch): Promise<CallToolResult>;
   list?(options?: ListOptions): Promise<CallToolResult>;
   readonly automaticLogin?: boolean;
   checkLogin?(): Promise<void>;
   invalidate?(fileId:string):void;
   clear(): void;
 }
-type ReadCommand = 'get-project' | 'search-files' | 'get-file-stats' | 'get-file-tokens' | 'get-page' | 'get-profile' | 'get-file' | 'get-teams' | 'get-projects' | 'get-project-files';
+type ReadCommand = 'get-project' | 'search-files' | 'get-file-stats' | 'get-file-tokens' | 'get-page' | 'get-profile' | 'get-file' | 'get-teams' | 'get-projects' | 'get-project-files' | 'get-team-shared-files';
 interface Cookie { name: string; value: string; domain: string; path: string; secure: boolean; expires: number; partitionKey?: string; }
 type ObjectData = Record<string, unknown>;
 interface PageData { id: string; name: string; objects: Record<string, ObjectData>; }
@@ -448,6 +452,94 @@ export class BackendReader implements SavedDocumentReader {
         if (error instanceof GatewayError) throw error;
         throw new GatewayError('IMAGE_UNAVAILABLE', 'Cannot retrieve the original PNG from the configured site.');
       }
+    }));
+  }
+  private exporting: Promise<unknown> = Promise.resolve();
+  /** Penpot's exporter draws the saved file. One request at a time and one page per request, because parallel pages time out. */
+  async renderSaved(target: DocumentTarget, options: SavedExportOptions, snapshotId?: string): Promise<CallToolResult> {
+    const { fileId } = target;
+    const wanted = [...new Set(options.shapeIds.map(id => id.toLowerCase()))];
+    const saved = await this.bounded(() => this.request('get-file', { id: fileId }, entry => {
+      if (snapshotId !== undefined && snapshotId !== entry.snapshotId) throw changedFill();
+      const index = readIndex(entry, fileId, false);
+      checkTeam(target, index.teamId);
+      const pages = target.pageId ? [target.pageId] : index.pages.map(page => page.id);
+      const shapes = wanted.map((id): SavedShape => {
+        const pageId = id === rootId ? undefined : pages.find(page => Object.hasOwn(index.byPage?.get(page)?.objects ?? {}, id));
+        if (!pageId) throw new GatewayError('OBJECT_NOT_FOUND', `Shape ${id} is not saved ${target.pageId ? 'on this page' : 'in this file'}.`);
+        return { id, pageId, name: String(index.byPage!.get(pageId)!.objects[id].name ?? '') };
+      });
+      return { shapes, snapshotId: entry.snapshotId };
+    }));
+    const profileId = await this.bounded(() => this.request('get-profile', {}, ({ raw }) => {
+      const user = parseJson(raw);
+      return object(user) && identifier.safeParse(user.id).success ? String(user.id) : incompatible();
+    }));
+    const signal = readSignal.getStore();
+    const run = this.exporting.catch(() => {}).then(() => this.diagnostics.span('backendMs', async () => {
+      const files = new Map<string, Buffer>();
+      let left = maxExportBytes;
+      for (const pageId of new Set(saved.shapes.map(shape => shape.pageId))) {
+        const shapes = saved.shapes.filter(shape => shape.pageId === pageId);
+        if (signal?.aborted) throw new GatewayError('CANCELLED', 'Export cancelled.');
+        const data = await this.exportPage(profileId, fileId, shapes, options, left, signal);
+        const entries = shapes.length === 1 ? new Map([[shapes[0].id, data]])
+          : new Map([...unzip(data, left)].map(([name, file]) => [name.replace(/\.[a-z]+$/, ''), file]));
+        for (const { id } of shapes) {
+          const file = entries.get(id);
+          if (!file || !isExport(file, options.format)) throw new GatewayError('EXPORT_FAILED', 'Penpot returned an unusable export. Export from an open document instead.');
+          left -= file.length;
+          files.set(id, file);
+        }
+      }
+      return files;
+    }));
+    this.exporting = run;
+    const files = await run;
+    const mimeType = exportMime[options.format];
+    const content: CallToolResult['content'] = [{ type: 'text', text: JSON.stringify({ source: 'backend', format: options.format, exports: saved.shapes }) }];
+    for (const { id } of saved.shapes) {
+      const file = files.get(id)!;
+      content.push(options.format === 'png' ? { type: 'image', data: file.toString('base64'), mimeType }
+        : options.format === 'svg' ? { type: 'text', text: file.toString('utf8') }
+          : { type: 'resource', resource: { uri: `penpot-export://${fileId}/${id}.pdf`, mimeType, blob: file.toString('base64') } });
+    }
+    return { content, _meta: { source: 'backend', consistency: 'saved', fileId, snapshotId: saved.snapshotId } };
+  }
+  private async exportPage(profileId: string, fileId: string, shapes: SavedShape[], options: SavedExportOptions, limit: number, cancel?: AbortSignal) {
+    const send = async (path: string, init: RequestInit) => {
+      const url = siteUrl(this.config.baseUrl, path);
+      this.diagnostics.count('backendCalls');
+      const timeout = AbortSignal.timeout(this.config.timeoutMs);
+      const response = await this.fetcher(url, { ...init, redirect: 'error', signal: cancel ? AbortSignal.any([cancel, timeout]) : timeout,
+        headers: { ...init.headers, Cookie: await this.cookieHeader(url) } });
+      if (response.status === 200) return this.download(response, limit);
+      await response.body?.cancel().catch(() => {});
+      if (response.status === 401) throw new GatewayError('AUTH_REQUIRED', 'Renew the Penpot login.');
+      throw new GatewayError('EXPORT_FAILED', 'Penpot could not render these shapes, often because it is busy. Wait, then retry with fewer shapes. Nothing was changed.');
+    };
+    try {
+      const transit = 'application/transit+json';
+      const reply = await send('api/export', { method: 'POST', headers: { 'Content-Type': transit, Accept: transit },
+        body: exportRequest(profileId, fileId, shapes, options) });
+      return await send('assets/by-id/' + exportedAssetId(reply), { method: 'GET' });
+    } catch (error) {
+      if (error instanceof GatewayError) throw error;
+      if (cancel?.aborted) throw new GatewayError('CANCELLED', 'Export cancelled.');
+      throw new GatewayError('EXPORT_FAILED', 'The Penpot export service did not answer. Retrying is safe.');
+    }
+  }
+  async searchLibraries(input: LibrarySearch): Promise<CallToolResult> {
+    const { teamId, query, offset, limit } = librarySearchSchema.parse(input);
+    return this.bounded(() => this.diagnostics.span('backendMs', async () => {
+      const shared = (await this.request('get-team-shared-files', { teamId }, activeEntries)).filter(file => file.teamId === teamId);
+      const libraries: ObjectData[] = [], items: LibraryItem[] = [];
+      for (const { id, name } of shared) {
+        const found = await this.request('get-file', { id }, ({ raw }) => libraryItems(parseFile(raw, id).data, id));
+        libraries.push({ id, name, url: this.workspaceLink(teamId, id), components: found.filter(item => item.kind === 'component').length });
+        items.push(...found);
+      }
+      return outputJson({ source: 'backend', teamId, libraries, ...matchLibraryItems(items, query, offset, limit) });
     }));
   }
   async list(input: ListOptions = {}): Promise<CallToolResult> {

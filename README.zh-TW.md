@@ -122,6 +122,7 @@ PENPOT_SETUP_LANG=zh-TW ./setup
 |---|---|
 | `list_documents` | 列出團隊、專案、檔案與連結。支援跨專案搜尋與同名檔案路徑 |
 | `read_document` | 直接讀取已儲存的摘要、圖形、統計、設計 token、頁面或物件子樹 |
+| `search_library` | 依名稱搜尋團隊共用元件庫的元件、顏色與字型樣式，不需瀏覽器 |
 | `gateway_status` | 檢查登入、讀取、官方 MCP、瀏覽器、佇列及選填檔案權限 |
 | `create_project` | 在指定團隊預覽或建立空專案，回傳可用於 `create_file` 的 ID |
 | `create_file` | 在指定團隊與專案預覽或建立空白檔，回傳讀回確認的編輯器連結 |
@@ -129,7 +130,8 @@ PENPOT_SETUP_LANG=zh-TW ./setup
 | `open_document`、`inspect_document`、`open_page` | 依連結開啟背景編輯器、查看能力、切換到指定頁面 |
 | `high_level_overview`、`penpot_api_info` | 查詢官方 Plugin API 用法 |
 | `execute_code`、`queued_edit` | 執行受信任的外掛腳本、查詢或取消還在等待的工作 |
-| `export_shape` | 用文件連結讀取已儲存的 PNG 原始填圖，或用編輯器 handle 匯出成圖、SVG 和即時填圖 |
+| `import_image` | 放入本機的 PNG、JPEG、GIF、WebP 或 SVG。設定 `GATEWAY_SCRIPT_DIRS` 後可用 |
+| `export_shape` | 用文件連結直接匯出最多 20 個已儲存圖形（PNG、SVG、PDF），不開編輯器。也可讀取 PNG 原始填圖，或用編輯器 handle 匯出 |
 | `flush_document`、`close_document` | 確認儲存、釋放不再使用的文件連線 |
 
 ## 多個 Agent 共用

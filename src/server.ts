@@ -10,6 +10,8 @@ import { selectOverview } from './overview.js';
 import { batchSchema } from './changes.js';
 import { createFileSchema, createProjectSchema, listOptionsSchema, readOptionsSchema } from './backend-reader.js';
 import { loadScriptFile } from './script-file.js';
+import { imageImportScript } from './image-file.js';
+import { librarySearchSchema } from './library-search.js';
 
 // Stateless HTTP creates a server per request. Share only the immutable schemas,
 // keeping credentials, handlers, cancellation and activity local to each server.
@@ -47,11 +49,24 @@ const exportShape = z.strictObject({
   url: url.optional(),
   pageId: batchSchema.shape.pageId,
   snapshotId: readOptionsSchema.shape.snapshotId,
-  shapeId: z.union([z.string().uuid(), z.enum(['page', 'selection'])])
-    .describe('For a PNG use the UUID of a board or shape. Penpot 2.20 fails to render a whole page as PNG.'),
-  format: z.enum(['png', 'svg']).default('png'),
+  shapeId: z.union([z.string().uuid(), z.enum(['page', 'selection']), z.array(z.string().uuid()).min(1).max(20)])
+    .describe('UUID of a board or shape. With url also a list of UUIDs. Penpot 2.20 fails to render a whole page as PNG.'),
+  format: z.enum(['png', 'svg', 'pdf']).default('png').describe('pdf needs url.'),
   mode: z.enum(['shape', 'fill']).default('shape'),
   scale: z.number().int().min(1).max(4).default(1).describe('Pixel scale of a rendered PNG. Use 2 for images that go into documents.'),
+  draft: z.boolean().default(false).describe('With url, a preview in about 1 second. Dashed lines from imported SVG turn solid, so never deliver it.'),
+});
+const importImage = handle.extend({
+  path: z.string().min(1).max(4096).describe('Absolute path of a PNG, JPEG, GIF, WebP or SVG up to 5 MiB, inside a directory the server owner allowed.'),
+  name: z.string().trim().min(1).max(250).optional().describe('Layer name. Defaults to the file name.'),
+  x: z.number().optional().describe('Page coordinate, also inside a board.'),
+  y: z.number().optional(),
+  width: z.number().positive().optional().describe('With only width or only height, the image keeps its proportions.'),
+  height: z.number().positive().optional(),
+  parentId: z.string().uuid().optional().describe('Board or group on this page to place it in.'),
+  save: executeCode.shape.save,
+  expectedSnapshotId: executeCode.shape.expectedSnapshotId,
+  queueId: executeCode.shape.queueId,
 });
 const overview = z.object({ sections: z.array(z.string().max(200)).min(1).max(20).optional()
   .describe('Titles from the list in the default reply, or ["all"] for the whole guide.') });
@@ -78,6 +93,11 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
     inputSchema: listOptionsSchema,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, safe((args, signal) => readSignal.run(signal, () => gateway.list!(args))));
+  if (gateway.searchLibraries) server.registerTool('search_library', {
+    description: 'Find reusable components, colors and typographies by name in the shared libraries of a team, without a browser. Look here before drawing icons, cards or badges by hand. To place a component, run: const lib = [penpot.library.local, ...penpot.library.connected].find(l => l.id === libraryId) ?? await penpot.library.connectLibrary(libraryId); const shape = lib.components.find(c => c.id === id).instance();',
+    inputSchema: librarySearchSchema,
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  }, safe((args, signal) => readSignal.run(signal, () => gateway.searchLibraries!(args))));
   if (gateway.read) server.registerTool('read_document', {
     description: 'Read saved Penpot data directly over HTTP without opening a browser or document handle. Use summary for file/pages/counts, or shapes for paginated raw backend fields (camelCase; frame means Plugin board). pageId defaults to the URL page or first page. For smaller unversioned reads use stats (whole-file counts), tokens (DTCG or null), page (one page), subtree (requires page and objectId). Use only summary/shapes for version checks. For shapes select fields such as content, fills, strokes or layout; id is always included. Reuse snapshotId while paging to detect edits. Waits for earlier writes in this gateway; other editors\' unsaved changes are unavailable. Every call revalidates access with Penpot. Rendered SVG/PNG, layout computation and Plugin JavaScript still need browser tools.',
     inputSchema: readDocument,
@@ -135,6 +155,14 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
     const code = await loadScriptFile(path, allowedScriptDirs, args);
     return gateway.execute(documentHandle, code, save, { ...options, signal });
   }));
+  if (allowedScriptDirs.length > 0) server.registerTool('import_image', {
+    description: 'Place a local image file on the page of the handle. Raster images become a rectangle filled with the image, SVG becomes editable vector shapes. Returns the new shapeId and size. Files in other places can be copied into an allowed directory first.',
+    inputSchema: importImage,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+  }, safe(async ({ documentHandle, path, save, expectedSnapshotId, queueId, ...placement }, signal) => {
+    const code = await imageImportScript(path, allowedScriptDirs, placement);
+    return gateway.execute(documentHandle, code, save, { expectedSnapshotId, queueId, signal });
+  }));
   if (gateway.queued) server.registerTool('queued_edit', {
     description: 'Inspect or cancel your waiting edit using the apply_changes URL or the documentHandle of a script call. An absent ID does not indicate whether the edit ran.',
     inputSchema: queuedEdit,
@@ -145,20 +173,28 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
     throw new GatewayError('INVALID_TARGET', 'Supply a URL or a documentHandle, but not both.');
   }));
   server.registerTool('flush_document', { description: 'Wait for prior deferred edits to finish saving before reporting a batch complete. Page switching, worker eviction and normal close also flush automatically.', inputSchema: handle }, safe(args => gateway.flush(args.documentHandle)));
-  server.registerTool('export_shape', { description: 'For a single saved PNG fill, pass url, shapeId and mode=fill without opening an editor. Optional pageId and snapshotId guard the saved target. For live exports pass documentHandle instead of url, pageId or snapshotId. The official plugin renders shape, selection or page (PNG or SVG text) or retrieves the original fill (PNG only).', inputSchema: exportShape, annotations: { readOnlyHint: true } }, safe((args, signal) => {
-    if (args.mode === 'fill' && args.format !== 'png') throw new GatewayError('INVALID_EXPORT', 'Image fill export supports PNG only.');
-    if (args.scale !== 1 && (args.mode === 'fill' || args.format !== 'png'))
-      throw new GatewayError('INVALID_EXPORT', 'Use scale only with a rendered PNG. Image fills and SVG keep their original size.');
-    if (args.url !== undefined) {
-      if (args.documentHandle || args.mode !== 'fill' || args.shapeId === 'selection' || args.shapeId === 'page')
-        throw new GatewayError('INVALID_EXPORT', 'Use a URL only with mode=fill and a shape UUID. Omit documentHandle.');
-      if (!gateway.exportSavedFill) throw new GatewayError('READ_UNAVAILABLE', 'Saved image fills are unavailable.');
-      const { url, shapeId, pageId, snapshotId } = args;
-      return readSignal.run(signal, () => gateway.exportSavedFill!(url, shapeId, pageId, snapshotId));
+  server.registerTool('export_shape', {
+    description: 'Export pictures of shapes. With url and shape UUIDs it renders the saved file without opening an editor, up to 20 shapes per call as PNG, SVG or PDF, usually 6–8 seconds per page. Use a documentHandle for a selection, or when the page has text that no editor has shown yet, because its line spacing can be off. mode=fill returns the original PNG of a shape with a single image fill.',
+    inputSchema: exportShape, annotations: { readOnlyHint: true },
+  }, safe((args, signal) => {
+    const { url, documentHandle, pageId, snapshotId, shapeId, format, mode, scale, draft } = args;
+    if (mode === 'fill' && format !== 'png') throw new GatewayError('INVALID_EXPORT', 'Image fill export supports PNG only.');
+    if (scale !== 1 && (mode === 'fill' || format !== 'png'))
+      throw new GatewayError('INVALID_EXPORT', 'Use scale only with a rendered PNG. Image fills, SVG and PDF keep their original size.');
+    if (url !== undefined) {
+      if (documentHandle || shapeId === 'selection' || shapeId === 'page' || (mode === 'fill' && (Array.isArray(shapeId) || draft)))
+        throw new GatewayError('INVALID_EXPORT', 'With a URL pass shape UUIDs and no documentHandle. mode=fill takes one UUID.');
+      if (mode === 'fill') {
+        if (!gateway.exportSavedFill) throw new GatewayError('READ_UNAVAILABLE', 'Saved image fills are unavailable.');
+        return readSignal.run(signal, () => gateway.exportSavedFill!(url, shapeId as string, pageId, snapshotId));
+      }
+      if (!gateway.exportSaved) throw new GatewayError('READ_UNAVAILABLE', 'Saved exports are unavailable.');
+      const shapeIds = Array.isArray(shapeId) ? shapeId : [shapeId];
+      return readSignal.run(signal, () => gateway.exportSaved!(url, { shapeIds, format, scale, draft }, pageId, snapshotId));
     }
-    if (!args.documentHandle || args.pageId || args.snapshotId)
-      throw new GatewayError('INVALID_EXPORT', 'For live export, pass a documentHandle without pageId or snapshotId.');
-    return gateway.export(args.documentHandle, { shapeId: args.shapeId, format: args.format, mode: args.mode, scale: args.scale });
+    if (!documentHandle || pageId || snapshotId || Array.isArray(shapeId) || format === 'pdf' || draft)
+      throw new GatewayError('INVALID_EXPORT', 'With a documentHandle export one shape as PNG or SVG. Lists, PDF, draft, pageId and snapshotId need a url instead.');
+    return gateway.export(documentHandle, { shapeId, format, mode, scale });
   }));
   server.registerTool('close_document', { description: 'Confirm active pending saves and release this handle. Closes this client’s editor when its last handle for the file is released. Returns browserReleased, remainingFileHandles and global remainingHandles. Idle reclamation also closes the browser after saving.', inputSchema: handle }, safe(async args => json(await gateway.closeDocument(args.documentHandle))));
   server.registerTool('high_level_overview', { description: 'Read the official Penpot Plugin API guide. By default it returns how to run scripts, shape properties and text, with a list of the other sections, such as layouts, components, design tokens and penpotMgmt. Pass sections to read those.', inputSchema: overview, annotations: { readOnlyHint: true } }, safe(async ({ sections }) => {

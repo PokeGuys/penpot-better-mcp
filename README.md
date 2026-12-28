@@ -122,6 +122,7 @@ Read-only connections have access to the first three tools. All other tools, inc
 |---|---|
 | `list_documents` | Browse teams, projects and files or search across a team with full paths |
 | `read_document` | Read saved summaries, shapes, statistics, design tokens, pages and object subtrees |
+| `search_library` | Find components, colors and typographies by name in the shared libraries of a team, without a browser |
 | `gateway_status` | Check login, reads, official MCP, browser count, queue and optional file access |
 | `create_project` | Preview or create an empty project in a specified team, returning its ID for `create_file` |
 | `create_file` | Preview or create a blank file in a specified team and project, returning a verified workspace URL |
@@ -129,7 +130,8 @@ Read-only connections have access to the first three tools. All other tools, inc
 | `open_document`, `inspect_document`, `open_page` | Open a managed editor, inspect capabilities and select a page |
 | `high_level_overview`, `penpot_api_info` | Look up official Plugin API usage |
 | `execute_code`, `queued_edit` | Run trusted Plugin JavaScript or inspect and cancel waiting work |
-| `export_shape` | Fetch a saved PNG fill by URL, or use a live handle for rendered PNG, SVG and fill export |
+| `import_image` | Place a local PNG, JPEG, GIF, WebP or SVG. Available when `GATEWAY_SCRIPT_DIRS` is set |
+| `export_shape` | Render up to 20 saved shapes by URL as PNG, SVG or PDF without an editor, fetch a saved PNG fill, or export from a live handle |
 | `flush_document`, `close_document` | Confirm saving and release unused handles |
 
 ## Sharing with agents

@@ -9,12 +9,15 @@ import { Diagnostics, type Operation } from './diagnostics.js';
 import { GatewayError } from './errors.js';
 import { waitForShared } from './read-retry.js';
 import { WorkerPool } from './worker-pool.js';
+import type { SavedExportOptions } from './saved-export.js';
 import { encodeReadOutput, type ListOptions, type ReadOptions, type SavedDocumentReader } from './backend-reader.js';
 
 export type GatewayApi = Pick<DocumentWorker, 'open' | 'openPage' | 'inspect' | 'execute' | 'flush' | 'export' | 'documentation' | 'closeDocument' | 'shutdown'> & {
   read?: (url: string, options?: ReadOptions) => ReturnType<SavedDocumentReader['read']>;
   exportSavedFill?: (url: string, shapeId: string, pageId?: string, snapshotId?: string) => ReturnType<SavedDocumentReader['read']>;
+  exportSaved?: (url: string, options: SavedExportOptions, pageId?: string, snapshotId?: string) => ReturnType<SavedDocumentReader['read']>;
   list?: SavedDocumentReader['list'];
+  searchLibraries?: SavedDocumentReader['searchLibraries'];
   createFile?: SavedDocumentReader['createFile'];
   createProject?: SavedDocumentReader['createProject'];
   apply?: (input: BatchInput, signal?: AbortSignal) => ReturnType<DocumentWorker['applyBatch']>;
@@ -41,6 +44,7 @@ export class Gateway implements GatewayApi {
   readonly list?: SavedDocumentReader['list'];
   readonly createFile?: SavedDocumentReader['createFile'];
   readonly createProject?: SavedDocumentReader['createProject'];
+  readonly searchLibraries?: SavedDocumentReader['searchLibraries'];
   constructor(private readonly createAdapter: (fileId?: string) => DesignAdapter, private readonly baseUrl: string,
     private readonly idleMs = 600_000, private readonly diagnostics = new Diagnostics(), maxWorkers = 2,
     private readonly reader?: SavedDocumentReader,
@@ -72,6 +76,9 @@ export class Gateway implements GatewayApi {
       if (input.dryRun === true) return this.admit('create_project', run);
       return this.exclusive(async () => { await this.prepareManagement(); return run(); }, signal);
     };
+    const search = reader?.searchLibraries?.bind(reader);
+    if (search) this.searchLibraries = input => this.admit('search_library', () =>
+      this.diagnostics.run('search_library', performance.now(), 0, () => search(input)));
     const list = reader?.list?.bind(reader);
     if (list) {
       this.list = (options: ListOptions = {}) => this.admit('list_documents', () =>
@@ -236,6 +243,13 @@ export class Gateway implements GatewayApi {
     if (!read) throw new GatewayError('READ_UNAVAILABLE', 'The saved image reader is not configured.');
     return this.dispatch('export_saved_fill', () => this.workers.get(this.key(target.fileId)) ?? this.create(target.fileId),
       entry => entry.worker.readSaved(() => read(target, shapeId, snapshotId), 'export_saved_fill'));
+  }
+  async exportSaved(url: string, options: SavedExportOptions, pageId?: string, snapshotId?: string) {
+    const target = documentPage(url, this.baseUrl, pageId);
+    const render = this.reader?.renderSaved?.bind(this.reader);
+    if (!render) throw new GatewayError('READ_UNAVAILABLE', 'The saved image reader is not configured.');
+    return this.dispatch('export_shape', () => this.workers.get(this.key(target.fileId)) ?? this.create(target.fileId),
+      entry => entry.worker.readSaved(() => render(target, options, snapshotId), 'export_shape'));
   }
   export(handle: string, args: ExportOptions) { return this.dispatch('export_shape', () => this.target(handle), e => e.worker.export(handle, args)); }
   closeDocument(handle: string) {

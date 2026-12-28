@@ -80,6 +80,16 @@ Invalid targets reject the whole batch in preflight. `INVALID_CHANGE` includes a
 
 With an edit credential, call `export_shape({url, shapeId, mode:"fill", pageId, snapshotId})` for one saved PNG fill. Use a shape UUID. Both `pageId` and `snapshotId` are optional. This returns the original file bytes, without rendering or resizing. Check `_meta.snapshotId` and repeat the saved read if the version changes. See [limits](browserless-reads.md#saved-png-fills). For a live fill use `{documentHandle, shapeId, mode:"fill"}` instead.
 
+## Saved exports, libraries and local images
+
+- `export_shape({url, shapeId})` renders saved shapes with Penpot's exporter service, without an editor. `shapeId` takes one UUID or a list of up to 20, on any page of the file. `format` is `png`, `svg` or `pdf`, and `scale` applies to PNG. The first text item lists the exported shapes in order. Exports run one at a time and one page per request, usually 6–8 seconds per page, because pages rendered in parallel time out. `EXPORT_FAILED` changes nothing and can be retried.
+- `draft:true` uses Penpot's faster WebAssembly renderer, about 1 second per page. Dashed lines from imported SVG turn solid and line spacing can differ, so use it only as a preview.
+- An editor computes the position of text lines. If no editor has shown a page since its text changed, open it once or export with a `documentHandle`.
+- `search_library({teamId, query})` lists matching components, colors and typographies in shared libraries. Every word must appear in the path or name. A miss returns the existing `paths`. Place a component from a script with `penpot.library.connectLibrary(libraryId)` and `instance()`.
+- `import_image({documentHandle, path, x, y, width, height, parentId})` places a local image of up to 5 MiB. It uses the directories of `GATEWAY_SCRIPT_DIRS` and checks the content, not only the extension. `IMAGE_NOT_ALLOWED` and `IMAGE_TOO_LARGE` mean nothing was imported.
+
+These exports use an internal Penpot endpoint. Check them again after a Penpot upgrade.
+
 ## Plugin scripts and exports
 
 1. Verify the file, page, target IDs and current values. Call `open_document({url})` for a `documentHandle`. The gateway handles the browser and session. Check the actual page, particularly if the URL had no page ID.

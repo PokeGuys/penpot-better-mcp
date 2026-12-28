@@ -116,7 +116,7 @@ export class DocumentWorker {
     });
   }
   inspect(handle: string) { return this.serial('inspect_document', () => this.adapter.open(this.target(handle))); }
-  readSaved<T>(task: () => Promise<T>, operation: 'read_document' | 'export_saved_fill' = 'read_document') {
+  readSaved<T>(task: () => Promise<T>, operation: 'read_document' | 'export_saved_fill' | 'export_shape' = 'read_document') {
     return this.serial(operation, task);
   }
   openPage(handle: string, pageId: string) {

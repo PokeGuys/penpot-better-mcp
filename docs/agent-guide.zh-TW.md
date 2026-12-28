@@ -80,6 +80,16 @@
 
 有編輯權限的連線可呼叫 `export_shape({url, shapeId, mode:"fill", pageId, snapshotId})`，取得已儲存的單一 PNG 填圖。請傳入圖層 UUID。`pageId` 和 `snapshotId` 可省略。工具直接回傳原檔，不渲染或縮放。核對 `_meta.snapshotId`，版本變動時重新讀取。詳見[讀取限制](browserless-reads.zh-TW.md#已儲存的-png-填圖)。需要即時填圖時改傳 `{documentHandle, shapeId, mode:"fill"}`。
 
+## 匯出已儲存圖形、元件庫與本機圖片
+
+- `export_shape({url, shapeId})` 用 Penpot 的匯出服務渲染已儲存的圖形，不開編輯器。`shapeId` 可傳一個 UUID，或最多 20 個的清單，可跨頁面。`format` 為 `png`、`svg` 或 `pdf`，`scale` 只適用於 PNG。第一個文字項目依序列出匯出的圖形。多頁同時渲染會逾時，所以一次只跑一個請求、一個請求只處理一頁，通常每頁 6–8 秒。`EXPORT_FAILED` 不會改動檔案，可以重試。
+- `draft:true` 改用較快的 WebAssembly 渲染，每頁約 1 秒。匯入 SVG 的虛線會變成實線，行距也可能不同，只適合預覽。
+- 文字每一行的位置由編輯器計算。文字修改後若沒有編輯器顯示過該頁，請先開啟一次，或改用 `documentHandle` 匯出。
+- `search_library({teamId, query})` 列出共用元件庫中符合的元件、顏色與字型樣式。每個字都必須出現在路徑或名稱中。找不到時回傳現有的 `paths`。在腳本中用 `penpot.library.connectLibrary(libraryId)` 和 `instance()` 放置元件。
+- `import_image({documentHandle, path, x, y, width, height, parentId})` 放入最大 5 MiB 的本機圖片。可用資料夾與 `GATEWAY_SCRIPT_DIRS` 相同，並檢查檔案內容，不只看副檔名。`IMAGE_NOT_ALLOWED` 和 `IMAGE_TOO_LARGE` 代表沒有匯入任何內容。
+
+這種匯出使用 Penpot 的內部介面，升級 Penpot 後請重新確認。
+
 ## 外掛腳本與匯出
 
 1. 核對檔案、頁面、物件 ID 與舊值。呼叫 `open_document({url})` 取得 `documentHandle`。Gateway 自行處理瀏覽器和 session。若網址未指定頁面，請確認實際開啟的頁面。
